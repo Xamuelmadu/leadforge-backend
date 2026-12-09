@@ -1,0 +1,181 @@
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum ScrapeJobStatus {
+  PENDING
+  RUNNING
+  PAUSED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DiscoverySourceType {
+  SEARCH_ENGINE
+  BUSINESS_DIRECTORY
+  MANUAL
+}
+
+enum ScrapeTaskStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
+enum EmailType {
+  GENERAL
+  SALES
+  SUPPORT
+  INFO
+  CONTACT
+  MARKETING
+  OTHER
+}
+
+enum EmailVerificationStatus {
+  UNVERIFIED
+  SYNTAX_VALID
+  MX_VALID
+  DELIVERABLE
+  UNDELIVERABLE
+  UNKNOWN
+}
+
+model ScrapeJob {
+  id                String          @id @default(uuid())
+  name              String?
+  industry          String
+  country           String          @default("United States")
+  state             String?
+  city              String?
+  targetLeads       Int             @default(500)
+  status            ScrapeJobStatus @default(PENDING)
+
+  filters           Json?
+  totalDiscovered   Int             @default(0)
+  totalProcessed    Int             @default(0)
+  totalEmailsFound  Int             @default(0)
+  totalFailed       Int             @default(0)
+
+  startedAt         DateTime?
+  completedAt       DateTime?
+
+  sources           LeadSource[]
+  tasks             ScrapeTask[]
+  activities        ScrapeActivity[]
+
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model Business {
+  id                String          @id @default(uuid())
+  name              String
+  industry          String?
+  website           String?
+  websiteDomain     String?         @unique
+  description       String?
+  phone             String?
+  country           String?
+  state             String?
+  city              String?
+  address           String?
+  postalCode        String?
+
+  emails            BusinessEmail[]
+  sources           LeadSource[]
+  tasks             ScrapeTask[]
+
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([name])
+  @@index([industry])
+  @@index([country, state, city])
+}
+
+model BusinessEmail {
+  id                String                  @id @default(uuid())
+  businessId        String
+  email             String
+  type              EmailType               @default(OTHER)
+  verification      EmailVerificationStatus @default(UNVERIFIED)
+  sourceUrl         String?
+  isPublicContact   Boolean                 @default(true)
+  isPrimary         Boolean                 @default(false)
+  lastVerifiedAt    DateTime?
+
+  business          Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  @@unique([businessId, email])
+  @@index([email])
+  @@index([verification])
+}
+
+model LeadSource {
+  id                String              @id @default(uuid())
+  jobId             String
+  businessId        String
+  sourceType        DiscoverySourceType
+  sourceName        String?
+  sourceUrl         String?
+  discoveredAt      DateTime            @default(now())
+
+  job               ScrapeJob           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  business          Business            @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, businessId, sourceType, sourceUrl])
+  @@index([jobId])
+  @@index([businessId])
+}
+
+model ScrapeTask {
+  id                String           @id @default(uuid())
+  jobId             String
+  businessId        String?
+  targetUrl         String
+  status            ScrapeTaskStatus @default(PENDING)
+  attempts          Int              @default(0)
+  emailsFound       Int              @default(0)
+  errorMessage      String?
+  processedAt       DateTime?
+
+  job               ScrapeJob        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  business          Business?        @relation(fields: [businessId], references: [id], onDelete: SetNull)
+
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  @@unique([jobId, targetUrl])
+  @@index([jobId, status])
+  @@index([status])
+}
+
+model ScrapeActivity {
+  id                String    @id @default(uuid())
+  jobId             String
+  level             String    @default("INFO")
+  message           String
+  metadata          Json?
+
+  job               ScrapeJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+
+  createdAt         DateTime  @default(now())
+
+  @@index([jobId, createdAt])
+}
