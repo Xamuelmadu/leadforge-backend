@@ -2,7 +2,7 @@
 import dns from "node:dns";
 import { neonConfig } from "@neondatabase/serverless";
 import { PrismaNeon } from "@prisma/adapter-neon";
-import { PrismaClient } from "../generated/prisma/client";
+import { PrismaClient } from "../generated/prisma/client.js";
 import ws from "ws";
 import { env } from "./env.js";
 
@@ -19,3 +19,4 @@ const adapter = new PrismaNeon({
 export const prisma = new PrismaClient({
   adapter,
 });
+
