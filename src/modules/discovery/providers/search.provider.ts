@@ -1,5 +1,4 @@
-
-import type {
+﻿import type {
   DiscoveryProvider,
   DiscoveredBusiness,
 } from "../discovery.provider.js";
@@ -28,36 +27,37 @@ interface OverpassResponse {
 const INDUSTRY_TAGS: Record<string, string[]> = {
   restaurant: ['["amenity"="restaurant"]'],
   restaurants: ['["amenity"="restaurant"]'],
-
   hotel: ['["tourism"="hotel"]'],
   hotels: ['["tourism"="hotel"]'],
-
   dentist: ['["healthcare"="dentist"]'],
   dentists: ['["healthcare"="dentist"]'],
-
   pharmacy: ['["amenity"="pharmacy"]'],
   pharmacies: ['["amenity"="pharmacy"]'],
-
   supermarket: ['["shop"="supermarket"]'],
   supermarkets: ['["shop"="supermarket"]'],
-
   bakery: ['["shop"="bakery"]'],
   bakeries: ['["shop"="bakery"]'],
-
   lawyer: ['["office"="lawyer"]'],
   lawyers: ['["office"="lawyer"]'],
   law: ['["office"="lawyer"]'],
-
   accountant: ['["office"="accountant"]'],
   accountants: ['["office"="accountant"]'],
   accounting: ['["office"="accountant"]'],
-
   cleaning: ['["office"="cleaning"]'],
 };
 
+const OVERPASS_ENDPOINTS = [
+  env.OVERPASS_API_URL,
+  "https://overpass.kumi.systems/api/interpreter",
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.private.coffee/api/interpreter",
+].filter(
+  (endpoint, index, endpoints) =>
+    endpoints.indexOf(endpoint) === index
+);
+
 const locationCache = new Map<string, NominatimResult>();
 
-// Reserve one Nominatim request slot per second across this process.
 let nextNominatimRequestAt = 0;
 
 async function waitForNominatimSlot(): Promise<void> {
@@ -97,9 +97,7 @@ function normalizeDomain(
 }
 
 function getIndustryTags(industry: string): string[] {
-  const normalized = industry.trim().toLowerCase();
-
-  return INDUSTRY_TAGS[normalized] ?? [];
+  return INDUSTRY_TAGS[industry.trim().toLowerCase()] ?? [];
 }
 
 async function resolveLocation(
@@ -120,12 +118,9 @@ async function resolveLocation(
     .join(", ");
 
   const cacheKey = location.toLowerCase();
-
   const cached = locationCache.get(cacheKey);
 
-  if (cached) {
-    return cached;
-  }
+  if (cached) return cached;
 
   await waitForNominatimSlot();
 
@@ -154,13 +149,10 @@ async function resolveLocation(
     await response.json() as NominatimResult[];
 
   if (!results.length) {
-    throw new Error(
-      `Location not found: ${location}`
-    );
+    throw new Error(`Location not found: ${location}`);
   }
 
   const result = results[0];
-
   locationCache.set(cacheKey, result);
 
   return result;
@@ -186,6 +178,81 @@ function buildOverpassQuery(
     );
     out center tags ${limit};
   `;
+}
+
+async function fetchFromOverpass(
+  endpoint: string,
+  query: string
+): Promise<OverpassResponse> {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      "User-Agent": env.OSM_USER_AGENT,
+    },
+    body: new URLSearchParams({
+      data: query,
+    }),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  const responseText = await response.text();
+
+  try {
+    const data = JSON.parse(responseText) as OverpassResponse;
+
+    if (!Array.isArray(data.elements)) {
+      throw new Error("Invalid Overpass response format.");
+    }
+
+    return data;
+  } catch {
+    throw new Error("Overpass returned invalid JSON.");
+  }
+}
+
+async function searchOverpass(
+  query: string
+): Promise<OverpassResponse> {
+  const failures: string[] = [];
+
+  for (const endpoint of OVERPASS_ENDPOINTS) {
+    try {
+      console.info(
+        `Trying OpenStreetMap Overpass endpoint: ${endpoint}`
+      );
+
+      const result = await fetchFromOverpass(
+        endpoint,
+        query
+      );
+
+      console.info(
+        `Overpass discovery succeeded using ${endpoint}.`
+      );
+
+      return result;
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Unknown error";
+
+      failures.push(`${endpoint}: ${message}`);
+
+      console.warn(
+        `Overpass endpoint failed: ${endpoint}. ${message}`
+      );
+    }
+  }
+
+  throw new Error(
+    `All Overpass endpoints failed. ${failures.join(" | ")}`
+  );
 }
 
 export class OpenStreetMapProvider
@@ -216,40 +283,33 @@ export class OpenStreetMapProvider
       east,
     ].join(",");
 
+    const target = Math.min(
+      Math.max(request.targetLeads, 1),
+      500
+    );
+
     const query = buildOverpassQuery(
       tags,
       boundingBox,
-      request.targetLeads
+      target
     );
 
-    const response = await fetch(
-      env.OVERPASS_API_URL,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type":
-            "application/x-www-form-urlencoded",
-          "User-Agent": env.OSM_USER_AGENT,
-        },
-        body: new URLSearchParams({
-          data: query,
-        }),
-        signal: AbortSignal.timeout(45000),
-      }
-    );
+    const data = await searchOverpass(query);
 
-    if (!response.ok) {
-      throw new Error(
-        `OpenStreetMap discovery failed: HTTP ${response.status}`
-      );
-    }
-
-    const data =
-      await response.json() as OverpassResponse;
+    const seen = new Set<string>();
 
     const businesses: DiscoveredBusiness[] =
       data.elements
         .filter((element) => element.tags?.name)
+        .filter((element) => {
+          const identity =
+            `${element.type}/${element.id}`;
+
+          if (seen.has(identity)) return false;
+
+          seen.add(identity);
+          return true;
+        })
         .map((element) => {
           const tags = element.tags ?? {};
 
@@ -267,30 +327,21 @@ export class OpenStreetMapProvider
           return {
             name: tags.name!,
             website,
-            websiteDomain:
-              normalizeDomain(website),
+            websiteDomain: normalizeDomain(website),
             phone:
               tags.phone ??
               tags["contact:phone"],
             address: address || undefined,
-            city:
-              tags["addr:city"] ??
-              request.city,
-            state:
-              tags["addr:state"] ??
-              request.state,
+            city: tags["addr:city"] ?? request.city,
+            state: tags["addr:state"] ?? request.state,
             country:
-              tags["addr:country"] ??
-              request.country,
+              tags["addr:country"] ?? request.country,
             sourceName: "OpenStreetMap",
             sourceUrl:
               `https://www.openstreetmap.org/${element.type}/${element.id}`,
           };
         });
 
-    return businesses.slice(
-      0,
-      request.targetLeads
-    );
+    return businesses.slice(0, target);
   }
 }
