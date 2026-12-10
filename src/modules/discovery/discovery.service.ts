@@ -1,3 +1,5 @@
+import { env } from "../../config/env.js";
+import { GooglePlacesProvider } from "./providers/google-places.provider.js";
 
 import { prisma } from "../../config/prisma.js";
 
@@ -13,7 +15,41 @@ import type {
   DiscoveredBusiness,
 } from "./discovery.provider.js";
 
-const discoveryProvider = new OpenStreetMapProvider();
+const googlePlacesProvider = new GooglePlacesProvider();
+const openStreetMapProvider = new OpenStreetMapProvider();
+
+const discoveryProvider = {
+  name: "Google Places with OpenStreetMap fallback",
+
+  async search(request: DiscoveryRequest) {
+    if (!env.GOOGLE_PLACES_API_KEY) {
+      console.warn(
+        "Google Places API key is missing. Using OpenStreetMap."
+      );
+
+      return openStreetMapProvider.search(request);
+    }
+
+    try {
+      const results = await googlePlacesProvider.search(request);
+
+      if (results.length > 0) {
+        return results;
+      }
+
+      console.warn(
+        "Google Places returned no results. Falling back to OpenStreetMap."
+      );
+    } catch (error) {
+      console.error(
+        "Google Places discovery failed. Falling back to OpenStreetMap.",
+        error
+      );
+    }
+
+    return openStreetMapProvider.search(request);
+  },
+};
 
 async function saveBusiness(
   business: DiscoveredBusiness,
