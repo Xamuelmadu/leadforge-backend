@@ -46,15 +46,73 @@ const INDUSTRY_TAGS: Record<string, string[]> = {
   cleaning: ['["office"="cleaning"]'],
 };
 
-const OVERPASS_ENDPOINTS = [
-  env.OVERPASS_API_URL,
-  "https://overpass.kumi.systems/api/interpreter",
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.private.coffee/api/interpreter",
-].filter(
-  (endpoint, index, endpoints) =>
-    endpoints.indexOf(endpoint) === index
-);
+const REGIONAL_OVERPASS_ENDPOINTS = {
+  africa: "https://ovp.dresel.systems/api-af/interpreter",
+  northAmerica: "https://ovp.dresel.systems/api-na/interpreter",
+  europe: "https://ovp.dresel.systems/api/interpreter",
+};
+
+const AFRICAN_COUNTRIES = new Set([
+  "algeria", "angola", "benin", "botswana", "burkina faso",
+  "burundi", "cabo verde", "cape verde", "cameroon",
+  "central african republic", "chad", "comoros", "congo",
+  "democratic republic of the congo", "djibouti", "egypt",
+  "equatorial guinea", "eritrea", "eswatini", "ethiopia",
+  "gabon", "gambia", "ghana", "guinea", "guinea-bissau",
+  "ivory coast", "cote d'ivoire", "kenya", "lesotho",
+  "liberia", "libya", "madagascar", "malawi", "mali",
+  "mauritania", "mauritius", "morocco", "mozambique",
+  "namibia", "niger", "nigeria", "rwanda",
+  "sao tome and principe", "senegal", "seychelles",
+  "sierra leone", "somalia", "south africa", "south sudan",
+  "sudan", "tanzania", "togo", "tunisia", "uganda",
+  "zambia", "zimbabwe",
+]);
+
+const EUROPEAN_COUNTRIES = new Set([
+  "albania", "andorra", "austria", "belarus", "belgium",
+  "bosnia and herzegovina", "bulgaria", "croatia", "cyprus",
+  "czechia", "czech republic", "denmark", "estonia",
+  "finland", "france", "germany", "greece", "hungary",
+  "iceland", "ireland", "italy", "kosovo", "latvia",
+  "liechtenstein", "lithuania", "luxembourg", "malta",
+  "moldova", "monaco", "montenegro", "netherlands",
+  "north macedonia", "norway", "poland", "portugal",
+  "romania", "russia", "san marino", "serbia", "slovakia",
+  "slovenia", "spain", "sweden", "switzerland",
+  "ukraine", "united kingdom", "uk", "vatican city",
+]);
+
+const NORTH_AMERICAN_COUNTRIES = new Set([
+  "united states",
+  "united states of america",
+  "usa",
+  "us",
+]);
+
+function getRegionalOverpassEndpoint(country: string): string {
+  const normalized = country
+    .trim()
+    .toLowerCase()
+    .replace(/\./g, "")
+    .replace(/\s+/g, " ");
+
+  if (AFRICAN_COUNTRIES.has(normalized)) {
+    return REGIONAL_OVERPASS_ENDPOINTS.africa;
+  }
+
+  if (EUROPEAN_COUNTRIES.has(normalized)) {
+    return REGIONAL_OVERPASS_ENDPOINTS.europe;
+  }
+
+  if (NORTH_AMERICAN_COUNTRIES.has(normalized)) {
+    return REGIONAL_OVERPASS_ENDPOINTS.northAmerica;
+  }
+
+  throw new Error(
+    `Country "${country}" is not currently supported by regional OpenStreetMap discovery.`
+  );
+}
 
 const locationCache = new Map<string, NominatimResult>();
 
@@ -216,43 +274,33 @@ async function fetchFromOverpass(
 }
 
 async function searchOverpass(
-  query: string
+  query: string,
+  endpoint: string
 ): Promise<OverpassResponse> {
-  const failures: string[] = [];
-
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      console.info(
-        `Trying OpenStreetMap Overpass endpoint: ${endpoint}`
-      );
-
-      const result = await fetchFromOverpass(
-        endpoint,
-        query
-      );
-
-      console.info(
-        `Overpass discovery succeeded using ${endpoint}.`
-      );
-
-      return result;
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "Unknown error";
-
-      failures.push(`${endpoint}: ${message}`);
-
-      console.warn(
-        `Overpass endpoint failed: ${endpoint}. ${message}`
-      );
-    }
-  }
-
-  throw new Error(
-    `All Overpass endpoints failed. ${failures.join(" | ")}`
+  console.info(
+    `Using regional OpenStreetMap Overpass endpoint: ${endpoint}`
   );
+
+  try {
+    const result = await fetchFromOverpass(endpoint, query);
+
+    console.info(
+      `Overpass discovery succeeded using ${endpoint}.`
+    );
+
+    return result;
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Unknown error";
+
+    console.error(
+      `Regional Overpass discovery failed: ${endpoint}. ${message}`
+    );
+
+    throw new Error(
+      `OpenStreetMap discovery failed for this region: ${message}`
+    );
+  }
 }
 
 export class OpenStreetMapProvider
@@ -294,7 +342,8 @@ export class OpenStreetMapProvider
       target
     );
 
-    const data = await searchOverpass(query);
+    const endpoint = getRegionalOverpassEndpoint(request.country);
+    const data = await searchOverpass(query, endpoint);
 
     const seen = new Set<string>();
 
@@ -345,3 +394,4 @@ export class OpenStreetMapProvider
     return businesses.slice(0, target);
   }
 }
+
