@@ -1,6 +1,9 @@
+
 import { z } from "zod";
 
 export const discoveryRequestSchema = z.object({
+  discoveryType: z.enum(["PHYSICAL", "ONLINE"]).default("PHYSICAL"),
+
   industry: z.string().trim().min(2).max(100),
 
   country: z.string().trim().default("United States"),

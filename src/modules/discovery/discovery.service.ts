@@ -16,13 +16,23 @@ const googlePlacesProvider = new GooglePlacesProvider();
 const openStreetMapProvider = new OpenStreetMapProvider();
 const tavilyProvider = new TavilyProvider();
 
-const localDiscoveryProvider = {
+/**
+ * PHYSICAL BUSINESS DISCOVERY
+ *
+ * Google Places is the primary provider.
+ * OpenStreetMap is the fallback.
+ *
+ * Tavily is deliberately excluded from this pipeline.
+ */
+const physicalDiscoveryProvider = {
   name: "Google Places with OpenStreetMap fallback",
 
-  async search(request: DiscoveryRequest) {
+  async search(
+    request: DiscoveryRequest
+  ): Promise<DiscoveredBusiness[]> {
     if (!env.GOOGLE_PLACES_API_KEY) {
       console.warn(
-        "Google Places API key is missing. Using OpenStreetMap."
+        "[Physical Discovery] Google Places API key is missing. Using OpenStreetMap."
       );
 
       return openStreetMapProvider.search(request);
@@ -36,11 +46,11 @@ const localDiscoveryProvider = {
       }
 
       console.warn(
-        "Google Places returned no results. Falling back to OpenStreetMap."
+        "[Physical Discovery] Google Places returned no results. Falling back to OpenStreetMap."
       );
     } catch (error) {
       console.error(
-        "Google Places discovery failed. Falling back to OpenStreetMap.",
+        "[Physical Discovery] Google Places failed. Falling back to OpenStreetMap.",
         error
       );
     }
@@ -49,7 +59,12 @@ const localDiscoveryProvider = {
   },
 };
 
-function normalizeDomain(website?: string): string | undefined {
+/**
+ * Normalize a website into its root domain.
+ */
+function normalizeDomain(
+  website?: string
+): string | undefined {
   if (!website) return undefined;
 
   try {
@@ -65,6 +80,67 @@ function normalizeDomain(website?: string): string | undefined {
   }
 }
 
+/**
+ * Deduplicate discovery results.
+ *
+ * Website domain is the preferred identity.
+ * Businesses without websites are matched by name and location.
+ */
+function deduplicateBusinesses(
+  businesses: DiscoveredBusiness[]
+): DiscoveredBusiness[] {
+  const unique = new Map<string, DiscoveredBusiness>();
+
+  for (const business of businesses) {
+    const domain =
+      business.websiteDomain ??
+      normalizeDomain(business.website);
+
+    const normalizedName = business.name
+      .trim()
+      .toLowerCase();
+
+    const identity = domain
+      ? `domain:${domain}`
+      : `name:${normalizedName}:${business.city ?? ""}:${business.state ?? ""}:${business.country ?? ""}`;
+
+    const existing = unique.get(identity);
+
+    if (!existing) {
+      unique.set(identity, {
+        ...business,
+        websiteDomain: domain,
+      });
+
+      continue;
+    }
+
+    unique.set(identity, {
+      ...existing,
+      website: existing.website ?? business.website,
+      websiteDomain: existing.websiteDomain ?? domain,
+      phone: existing.phone ?? business.phone,
+      address: existing.address ?? business.address,
+      city: existing.city ?? business.city,
+      state: existing.state ?? business.state,
+      country: existing.country ?? business.country,
+    });
+  }
+
+  return [...unique.values()];
+}
+
+/**
+ * Select exactly one discovery pipeline.
+ *
+ * PHYSICAL:
+ * Google Places -> OpenStreetMap fallback
+ *
+ * ONLINE:
+ * Tavily web discovery
+ *
+ * These pipelines never run together.
+ */
 async function discoverFromAvailableSources(
   request: DiscoveryRequest
 ): Promise<DiscoveredBusiness[]> {
@@ -76,72 +152,55 @@ async function discoverFromAvailableSources(
     );
   }
 
-  const tasks: Promise<DiscoveredBusiness[]>[] = [];
+  let results: DiscoveredBusiness[];
 
-  if (mapping.osmTags.length > 0) {
-    tasks.push(
-      localDiscoveryProvider.search(request).catch((error) => {
-        console.error("[Local Discovery]", error);
-        return [];
-      })
-    );
-  }
-
-  if (mapping.webKeywords.length > 0 && env.TAVILY_API_KEY) {
-    tasks.push(
-      tavilyProvider.search(request).catch((error) => {
-        console.error("[Tavily Discovery]", error);
-        return [];
-      })
-    );
-  }
-
-  if (tasks.length === 0) {
-    throw new Error(
-      `No configured discovery provider supports "${request.industry}".`
-    );
-  }
-
-  const results = await Promise.all(tasks);
-
-  const businesses = results.flat();
-  const unique = new Map<string, DiscoveredBusiness>();
-
-  for (const business of businesses) {
-    const domain =
-      business.websiteDomain ??
-      normalizeDomain(business.website);
-
-    const identity = domain
-      ? `domain:${domain}`
-      : `name:${business.name.toLowerCase()}:${business.city ?? ""}:${business.country ?? ""}`;
-
-    const existing = unique.get(identity);
-
-    if (!existing) {
-      unique.set(identity, {
-        ...business,
-        websiteDomain: domain,
-      });
-      continue;
+  if (request.discoveryType === "PHYSICAL") {
+    if (mapping.osmTags.length === 0) {
+      throw new Error(
+        `"${request.industry}" does not currently support physical business discovery.`
+      );
     }
 
-    // Preserve useful details when the same business
-    // appears in multiple discovery sources.
-    unique.set(identity, {
-      ...existing,
-      website: existing.website ?? business.website,
-      websiteDomain: existing.websiteDomain ?? domain,
-      phone: existing.phone ?? business.phone,
-      address: existing.address ?? business.address,
-      sourceName: existing.sourceName,
-      sourceUrl: existing.sourceUrl,
-    });
+    console.log(
+      `[Physical Discovery] Starting ${request.industry} search.`
+    );
+
+    results = await physicalDiscoveryProvider.search(request);
+  } else if (request.discoveryType === "ONLINE") {
+    if (mapping.webKeywords.length === 0) {
+      throw new Error(
+        `"${request.industry}" does not currently support online business discovery.`
+      );
+    }
+
+    if (!env.TAVILY_API_KEY) {
+      throw new Error(
+        "TAVILY_API_KEY is not configured. Online discovery is unavailable."
+      );
+    }
+
+    console.log(
+      `[Online Discovery] Starting ${request.industry} search using Tavily.`
+    );
+
+    results = await tavilyProvider.search(request);
+  } else {
+    throw new Error(
+      `Unsupported discovery type: ${request.discoveryType}`
+    );
   }
 
-  return [...unique.values()].slice(0, request.targetLeads);
+  const uniqueBusinesses = deduplicateBusinesses(results);
+
+  return uniqueBusinesses.slice(0, request.targetLeads);
 }
 
+/**
+ * Save or update a discovered business.
+ *
+ * Website domain is used as the preferred unique identifier.
+ * Businesses without websites are matched by name and location.
+ */
 async function saveBusiness(
   business: DiscoveredBusiness,
   industry: string
@@ -164,12 +223,16 @@ async function saveBusiness(
 
   if (websiteDomain) {
     const existing = await prisma.business.findUnique({
-      where: { websiteDomain },
+      where: {
+        websiteDomain,
+      },
     });
 
     if (existing) {
       return prisma.business.update({
-        where: { id: existing.id },
+        where: {
+          id: existing.id,
+        },
         data: businessData,
       });
     }
@@ -190,7 +253,9 @@ async function saveBusiness(
 
   if (existing) {
     return prisma.business.update({
-      where: { id: existing.id },
+      where: {
+        id: existing.id,
+      },
       data: businessData,
     });
   }
@@ -200,13 +265,22 @@ async function saveBusiness(
   });
 }
 
+/**
+ * MAIN DISCOVERY SERVICE
+ *
+ * Creates a discovery job, executes the selected provider,
+ * saves businesses, records sources and queues website enrichment.
+ */
 export async function discoverBusinesses(
   request: DiscoveryRequest
 ) {
+  const discoveryType = request.discoveryType;
+
   const job = await prisma.scrapeJob.create({
     data: {
-      name: `${request.industry} discovery`,
+      name: `${discoveryType} - ${request.industry} discovery`,
       industry: request.industry,
+      discoveryType,
       country: request.country,
       state: request.state,
       city: request.city,
@@ -217,7 +291,9 @@ export async function discoverBusinesses(
 
   try {
     await prisma.scrapeJob.update({
-      where: { id: job.id },
+      where: {
+        id: job.id,
+      },
       data: {
         status: "RUNNING",
         startedAt: new Date(),
@@ -228,8 +304,10 @@ export async function discoverBusinesses(
       data: {
         jobId: job.id,
         level: "INFO",
-        message: `Started ${request.industry} discovery.`,
+        message: `Started ${discoveryType.toLowerCase()} ${request.industry} discovery.`,
         metadata: {
+          discoveryType,
+          industry: request.industry,
           city: request.city,
           state: request.state,
           country: request.country,
@@ -238,6 +316,7 @@ export async function discoverBusinesses(
       },
     });
 
+    // Execute only the selected discovery pipeline.
     const discoveredBusinesses =
       await discoverFromAvailableSources(request);
 
@@ -245,12 +324,14 @@ export async function discoverBusinesses(
     let queuedCount = 0;
     let skippedCount = 0;
 
+    // Save businesses and create their enrichment tasks.
     for (const business of discoveredBusinesses) {
       const savedBusiness = await saveBusiness(
         business,
         request.industry
       );
 
+      // Record the original discovery source.
       await prisma.leadSource.upsert({
         where: {
           jobId_businessId_sourceType_sourceUrl: {
@@ -260,6 +341,7 @@ export async function discoverBusinesses(
             sourceUrl: business.sourceUrl,
           },
         },
+
         create: {
           jobId: job.id,
           businessId: savedBusiness.id,
@@ -267,6 +349,7 @@ export async function discoverBusinesses(
           sourceName: business.sourceName,
           sourceUrl: business.sourceUrl,
         },
+
         update: {
           sourceName: business.sourceName,
           discoveredAt: new Date(),
@@ -275,11 +358,13 @@ export async function discoverBusinesses(
 
       savedCount++;
 
+      // Businesses without websites cannot be crawled.
       if (!savedBusiness.website) {
         skippedCount++;
         continue;
       }
 
+      // Create or reuse the enrichment task.
       const task = await prisma.scrapeTask.upsert({
         where: {
           jobId_targetUrl: {
@@ -287,12 +372,14 @@ export async function discoverBusinesses(
             targetUrl: savedBusiness.website,
           },
         },
+
         create: {
           jobId: job.id,
           businessId: savedBusiness.id,
           targetUrl: savedBusiness.website,
           status: "PENDING",
         },
+
         update: {
           businessId: savedBusiness.id,
           status: "PENDING",
@@ -303,6 +390,7 @@ export async function discoverBusinesses(
         },
       });
 
+      // Queue background website and email enrichment.
       await addEnrichmentJob({
         taskId: task.id,
         businessId: savedBusiness.id,
@@ -312,8 +400,11 @@ export async function discoverBusinesses(
       queuedCount++;
     }
 
+    // Discovery is complete independently of enrichment.
     const completedJob = await prisma.scrapeJob.update({
-      where: { id: job.id },
+      where: {
+        id: job.id,
+      },
       data: {
         status: "COMPLETED",
         totalDiscovered: savedCount,
@@ -326,8 +417,15 @@ export async function discoverBusinesses(
       data: {
         jobId: job.id,
         level: "INFO",
-        message: `Discovery completed. ${savedCount} businesses saved; ${queuedCount} enrichment tasks queued; ${skippedCount} skipped without websites.`,
+        message:
+          `${discoveryType} discovery completed. ` +
+          `${savedCount} businesses saved; ` +
+          `${queuedCount} enrichment tasks queued; ` +
+          `${skippedCount} skipped without websites.`,
+
         metadata: {
+          discoveryType,
+          industry: request.industry,
           totalDiscovered: discoveredBusinesses.length,
           totalSaved: savedCount,
           enrichmentQueued: queuedCount,
@@ -338,9 +436,15 @@ export async function discoverBusinesses(
 
     return {
       success: true,
-      message: "Business discovery completed. Enrichment tasks queued.",
+
+      message:
+        `${discoveryType === "PHYSICAL" ? "Physical" : "Online"} business discovery completed. ` +
+        `${queuedCount} enrichment tasks queued.`,
+
       job: completedJob,
+
       businesses: discoveredBusinesses,
+
       enrichment: {
         queued: queuedCount,
         skippedWithoutWebsite: skippedCount,
@@ -352,8 +456,15 @@ export async function discoverBusinesses(
         ? error.message
         : "An unexpected discovery error occurred.";
 
+    console.error(
+      `[${discoveryType} Discovery] Job ${job.id} failed:`,
+      error
+    );
+
     await prisma.scrapeJob.update({
-      where: { id: job.id },
+      where: {
+        id: job.id,
+      },
       data: {
         status: "FAILED",
         completedAt: new Date(),
@@ -365,6 +476,10 @@ export async function discoverBusinesses(
         jobId: job.id,
         level: "ERROR",
         message: errorMessage,
+        metadata: {
+          discoveryType,
+          industry: request.industry,
+        },
       },
     });
 
