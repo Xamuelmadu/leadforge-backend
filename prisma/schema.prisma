@@ -53,6 +53,14 @@ enum EmailVerificationStatus {
   UNKNOWN
 }
 
+enum EnrichmentStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+  SKIPPED
+}
+
 model ScrapeJob {
   id                String          @id @default(uuid())
   name              String?
@@ -97,6 +105,14 @@ model Business {
   address           String?
   postalCode        String?
 
+  enrichmentStatus EnrichmentStatus @default(PENDING)
+  leadScore         Int              @default(0)
+  contactPage       String?
+  linkedinUrl       String?
+  facebookUrl       String?
+  instagramUrl      String?
+  lastEnrichedAt    DateTime?
+
   emails            BusinessEmail[]
   sources           LeadSource[]
   tasks             ScrapeTask[]
@@ -106,6 +122,8 @@ model Business {
 
   @@index([name])
   @@index([industry])
+  @@index([enrichmentStatus])
+  @@index([leadScore])
   @@index([country, state, city])
 }
 
