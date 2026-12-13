@@ -4,16 +4,19 @@ import { prisma } from "../../config/prisma.js";
 
 import { GooglePlacesProvider } from "./providers/google-places.provider.js";
 import { OpenStreetMapProvider } from "./providers/search.provider.js";
+import { TavilyProvider } from "./providers/tavily.provider.js";
 
 import type { DiscoveryRequest } from "./discovery.schemas.js";
 import type { DiscoveredBusiness } from "./discovery.provider.js";
 
+import { getDiscoveryMapping } from "./taxonomy/discovery-mappings.js";
 import { addEnrichmentJob } from "../enrichment/queue/enrichment.queue.js";
 
 const googlePlacesProvider = new GooglePlacesProvider();
 const openStreetMapProvider = new OpenStreetMapProvider();
+const tavilyProvider = new TavilyProvider();
 
-const discoveryProvider = {
+const localDiscoveryProvider = {
   name: "Google Places with OpenStreetMap fallback",
 
   async search(request: DiscoveryRequest) {
@@ -46,15 +49,112 @@ const discoveryProvider = {
   },
 };
 
+function normalizeDomain(website?: string): string | undefined {
+  if (!website) return undefined;
+
+  try {
+    const normalized = website.startsWith("http")
+      ? website
+      : `https://${website}`;
+
+    return new URL(normalized).hostname
+      .replace(/^www\./, "")
+      .toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+async function discoverFromAvailableSources(
+  request: DiscoveryRequest
+): Promise<DiscoveredBusiness[]> {
+  const mapping = getDiscoveryMapping(request.industry);
+
+  if (!mapping) {
+    throw new Error(
+      `Industry "${request.industry}" is not registered in the LeadForge industry taxonomy.`
+    );
+  }
+
+  const tasks: Promise<DiscoveredBusiness[]>[] = [];
+
+  if (mapping.osmTags.length > 0) {
+    tasks.push(
+      localDiscoveryProvider.search(request).catch((error) => {
+        console.error("[Local Discovery]", error);
+        return [];
+      })
+    );
+  }
+
+  if (mapping.webKeywords.length > 0 && env.TAVILY_API_KEY) {
+    tasks.push(
+      tavilyProvider.search(request).catch((error) => {
+        console.error("[Tavily Discovery]", error);
+        return [];
+      })
+    );
+  }
+
+  if (tasks.length === 0) {
+    throw new Error(
+      `No configured discovery provider supports "${request.industry}".`
+    );
+  }
+
+  const results = await Promise.all(tasks);
+
+  const businesses = results.flat();
+  const unique = new Map<string, DiscoveredBusiness>();
+
+  for (const business of businesses) {
+    const domain =
+      business.websiteDomain ??
+      normalizeDomain(business.website);
+
+    const identity = domain
+      ? `domain:${domain}`
+      : `name:${business.name.toLowerCase()}:${business.city ?? ""}:${business.country ?? ""}`;
+
+    const existing = unique.get(identity);
+
+    if (!existing) {
+      unique.set(identity, {
+        ...business,
+        websiteDomain: domain,
+      });
+      continue;
+    }
+
+    // Preserve useful details when the same business
+    // appears in multiple discovery sources.
+    unique.set(identity, {
+      ...existing,
+      website: existing.website ?? business.website,
+      websiteDomain: existing.websiteDomain ?? domain,
+      phone: existing.phone ?? business.phone,
+      address: existing.address ?? business.address,
+      sourceName: existing.sourceName,
+      sourceUrl: existing.sourceUrl,
+    });
+  }
+
+  return [...unique.values()].slice(0, request.targetLeads);
+}
+
 async function saveBusiness(
   business: DiscoveredBusiness,
   industry: string
 ) {
+  const websiteDomain =
+    business.websiteDomain ??
+    normalizeDomain(business.website);
+
   const businessData = {
     name: business.name,
     industry,
     website: business.website,
-    websiteDomain: business.websiteDomain,
+    websiteDomain,
     phone: business.phone,
     address: business.address,
     city: business.city,
@@ -62,52 +162,42 @@ async function saveBusiness(
     country: business.country,
   };
 
-  let savedBusiness;
-
-  if (business.websiteDomain) {
+  if (websiteDomain) {
     const existing = await prisma.business.findUnique({
-      where: {
-        websiteDomain: business.websiteDomain,
-      },
+      where: { websiteDomain },
     });
 
     if (existing) {
-      savedBusiness = await prisma.business.update({
-        where: {
-          id: existing.id,
-        },
-        data: businessData,
-      });
-    } else {
-      savedBusiness = await prisma.business.create({
+      return prisma.business.update({
+        where: { id: existing.id },
         data: businessData,
       });
     }
-  } else {
-    const existing = await prisma.business.findFirst({
-      where: {
-        name: business.name,
-        city: business.city ?? null,
-        state: business.state ?? null,
-        country: business.country ?? null,
-      },
-    });
 
-    if (existing) {
-      savedBusiness = await prisma.business.update({
-        where: {
-          id: existing.id,
-        },
-        data: businessData,
-      });
-    } else {
-      savedBusiness = await prisma.business.create({
-        data: businessData,
-      });
-    }
+    return prisma.business.create({
+      data: businessData,
+    });
   }
 
-  return savedBusiness;
+  const existing = await prisma.business.findFirst({
+    where: {
+      name: business.name,
+      city: business.city ?? null,
+      state: business.state ?? null,
+      country: business.country ?? null,
+    },
+  });
+
+  if (existing) {
+    return prisma.business.update({
+      where: { id: existing.id },
+      data: businessData,
+    });
+  }
+
+  return prisma.business.create({
+    data: businessData,
+  });
 }
 
 export async function discoverBusinesses(
@@ -127,9 +217,7 @@ export async function discoverBusinesses(
 
   try {
     await prisma.scrapeJob.update({
-      where: {
-        id: job.id,
-      },
+      where: { id: job.id },
       data: {
         status: "RUNNING",
         startedAt: new Date(),
@@ -146,13 +234,12 @@ export async function discoverBusinesses(
           state: request.state,
           country: request.country,
           targetLeads: request.targetLeads,
-          provider: discoveryProvider.name,
         },
       },
     });
 
     const discoveredBusinesses =
-      await discoveryProvider.search(request);
+      await discoverFromAvailableSources(request);
 
     let savedCount = 0;
     let queuedCount = 0;
@@ -188,13 +275,11 @@ export async function discoverBusinesses(
 
       savedCount++;
 
-      // Businesses without websites cannot be crawled.
       if (!savedBusiness.website) {
         skippedCount++;
         continue;
       }
 
-      // Create an enrichment task for this business.
       const task = await prisma.scrapeTask.upsert({
         where: {
           jobId_targetUrl: {
@@ -218,7 +303,6 @@ export async function discoverBusinesses(
         },
       });
 
-      // Submit the task to BullMQ.
       await addEnrichmentJob({
         taskId: task.id,
         businessId: savedBusiness.id,
@@ -228,11 +312,8 @@ export async function discoverBusinesses(
       queuedCount++;
     }
 
-    // Discovery is complete. Enrichment runs independently.
     const completedJob = await prisma.scrapeJob.update({
-      where: {
-        id: job.id,
-      },
+      where: { id: job.id },
       data: {
         status: "COMPLETED",
         totalDiscovered: savedCount,
@@ -245,9 +326,8 @@ export async function discoverBusinesses(
       data: {
         jobId: job.id,
         level: "INFO",
-        message: `Discovery completed. ${savedCount} businesses saved; ${queuedCount} enrichment tasks queued; ${skippedCount} businesses skipped because they have no website.`,
+        message: `Discovery completed. ${savedCount} businesses saved; ${queuedCount} enrichment tasks queued; ${skippedCount} skipped without websites.`,
         metadata: {
-          provider: discoveryProvider.name,
           totalDiscovered: discoveredBusinesses.length,
           totalSaved: savedCount,
           enrichmentQueued: queuedCount,
@@ -273,9 +353,7 @@ export async function discoverBusinesses(
         : "An unexpected discovery error occurred.";
 
     await prisma.scrapeJob.update({
-      where: {
-        id: job.id,
-      },
+      where: { id: job.id },
       data: {
         status: "FAILED",
         completedAt: new Date(),
