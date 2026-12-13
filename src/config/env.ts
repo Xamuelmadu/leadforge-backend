@@ -30,6 +30,10 @@ const envSchema = z.object({
     .string()
     .optional(),
 
+  TAVILY_API_KEY: z
+  .string()
+  .optional(),
+
   OSM_USER_AGENT: z
     .string()
     .default("LeadForge/1.0 (business discovery)"),

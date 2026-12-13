@@ -8,6 +8,7 @@ import type {
 } from "../discovery.schemas.js";
 
 import { env } from "../../../config/env.js";
+import { getDiscoveryMapping } from "../taxonomy/discovery-mappings.js";
 
 interface NominatimResult {
   display_name: string;
@@ -155,7 +156,7 @@ function normalizeDomain(
 }
 
 function getIndustryTags(industry: string): string[] {
-  return INDUSTRY_TAGS[industry.trim().toLowerCase()] ?? [];
+  return getDiscoveryMapping(industry)?.osmTags ?? [];
 }
 
 async function resolveLocation(
