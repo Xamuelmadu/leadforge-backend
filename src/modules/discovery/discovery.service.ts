@@ -1,19 +1,14 @@
-import { env } from "../../config/env.js";
-import { GooglePlacesProvider } from "./providers/google-places.provider.js";
 
+import { env } from "../../config/env.js";
 import { prisma } from "../../config/prisma.js";
 
-import type {
-  DiscoveryRequest,
-} from "./discovery.schemas.js";
+import { GooglePlacesProvider } from "./providers/google-places.provider.js";
+import { OpenStreetMapProvider } from "./providers/search.provider.js";
 
-import {
-  OpenStreetMapProvider,
-} from "./providers/search.provider.js";
+import type { DiscoveryRequest } from "./discovery.schemas.js";
+import type { DiscoveredBusiness } from "./discovery.provider.js";
 
-import type {
-  DiscoveredBusiness,
-} from "./discovery.provider.js";
+import { addEnrichmentJob } from "../enrichment/queue/enrichment.queue.js";
 
 const googlePlacesProvider = new GooglePlacesProvider();
 const openStreetMapProvider = new OpenStreetMapProvider();
@@ -156,11 +151,12 @@ export async function discoverBusinesses(
       },
     });
 
-    // Discover businesses from the selected provider.
     const discoveredBusinesses =
       await discoveryProvider.search(request);
 
     let savedCount = 0;
+    let queuedCount = 0;
+    let skippedCount = 0;
 
     for (const business of discoveredBusinesses) {
       const savedBusiness = await saveBusiness(
@@ -191,9 +187,48 @@ export async function discoverBusinesses(
       });
 
       savedCount++;
+
+      // Businesses without websites cannot be crawled.
+      if (!savedBusiness.website) {
+        skippedCount++;
+        continue;
+      }
+
+      // Create an enrichment task for this business.
+      const task = await prisma.scrapeTask.upsert({
+        where: {
+          jobId_targetUrl: {
+            jobId: job.id,
+            targetUrl: savedBusiness.website,
+          },
+        },
+        create: {
+          jobId: job.id,
+          businessId: savedBusiness.id,
+          targetUrl: savedBusiness.website,
+          status: "PENDING",
+        },
+        update: {
+          businessId: savedBusiness.id,
+          status: "PENDING",
+          attempts: 0,
+          emailsFound: 0,
+          errorMessage: null,
+          processedAt: null,
+        },
+      });
+
+      // Submit the task to BullMQ.
+      await addEnrichmentJob({
+        taskId: task.id,
+        businessId: savedBusiness.id,
+        jobId: job.id,
+      });
+
+      queuedCount++;
     }
 
-    // Mark the discovery job as completed.
+    // Discovery is complete. Enrichment runs independently.
     const completedJob = await prisma.scrapeJob.update({
       where: {
         id: job.id,
@@ -201,7 +236,7 @@ export async function discoverBusinesses(
       data: {
         status: "COMPLETED",
         totalDiscovered: savedCount,
-        totalProcessed: savedCount,
+        totalProcessed: 0,
         completedAt: new Date(),
       },
     });
@@ -210,20 +245,26 @@ export async function discoverBusinesses(
       data: {
         jobId: job.id,
         level: "INFO",
-        message: `Discovery completed. ${savedCount} businesses saved.`,
+        message: `Discovery completed. ${savedCount} businesses saved; ${queuedCount} enrichment tasks queued; ${skippedCount} businesses skipped because they have no website.`,
         metadata: {
           provider: discoveryProvider.name,
           totalDiscovered: discoveredBusinesses.length,
           totalSaved: savedCount,
+          enrichmentQueued: queuedCount,
+          skippedWithoutWebsite: skippedCount,
         },
       },
     });
 
     return {
       success: true,
-      message: "Business discovery completed.",
+      message: "Business discovery completed. Enrichment tasks queued.",
       job: completedJob,
       businesses: discoveredBusinesses,
+      enrichment: {
+        queued: queuedCount,
+        skippedWithoutWebsite: skippedCount,
+      },
     };
   } catch (error) {
     const errorMessage =
