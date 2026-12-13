@@ -65,6 +65,7 @@ model ScrapeJob {
   id                String          @id @default(uuid())
   name              String?
   industry          String
+  discoveryType     String          @default("PHYSICAL")
   country           String          @default("United States")
   state             String?
   city              String?
