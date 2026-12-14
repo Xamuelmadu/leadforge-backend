@@ -11,6 +11,7 @@ import {
 
 import {
   discoverBusinesses,
+  getDiscoveryJobResults,
 } from "./discovery.service.js";
 
 export async function createDiscovery(
@@ -37,6 +38,44 @@ export async function createDiscovery(
     );
 
     res.status(201).json(result);
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getDiscoveryResults(
+  req: Request,
+  res: Response,
+  next: NextFunction
+) {
+  try {
+    const jobIdParam = req.params.jobId;
+
+    const jobId = Array.isArray(jobIdParam)
+      ? jobIdParam[0]
+      : jobIdParam;
+
+    if (!jobId) {
+      res.status(400).json({
+        success: false,
+        message: "A valid discovery job ID is required.",
+      });
+
+      return;
+    }
+
+    const result = await getDiscoveryJobResults(jobId);
+
+    if (!result) {
+      res.status(404).json({
+        success: false,
+        message: "Discovery job not found.",
+      });
+
+      return;
+    }
+
+    res.status(200).json(result);
   } catch (error) {
     next(error);
   }

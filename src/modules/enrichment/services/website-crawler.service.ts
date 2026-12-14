@@ -9,18 +9,51 @@ export interface CrawledPage {
   links: string[];
 }
 
-const MAX_PAGES = 6;
+const MAX_PAGES = 15;
 const MAX_HTML_SIZE = 2_000_000;
 const REQUEST_TIMEOUT = 12000;
+const MAX_REDIRECTS = 3;
 
 const PAGE_KEYWORDS = [
   "contact",
+  "contact-us",
+  "get-in-touch",
   "about",
+  "about-us",
+  "our-company",
   "team",
+  "our-team",
   "staff",
+  "leadership",
+  "management",
   "company",
   "service",
+  "services",
   "support",
+  "customer-service",
+  "enquiry",
+  "inquiry",
+  "location",
+  "locations",
+  "branch",
+  "branches",
+];
+
+const PRIORITY_KEYWORDS = [
+  "contact",
+  "contact-us",
+  "get-in-touch",
+  "enquiry",
+  "inquiry",
+  "email",
+  "about",
+  "our-team",
+  "team",
+  "staff",
+  "leadership",
+  "management",
+  "location",
+  "locations",
 ];
 
 function isSafeUrl(url: URL): boolean {
@@ -46,7 +79,9 @@ function isSafeUrl(url: URL): boolean {
   if (ipv4) {
     const [a, b, c, d] = ipv4.slice(1).map(Number);
 
-    if ([a, b, c, d].some((part) => part < 0 || part > 255)) {
+    if ([a, b, c, d].some(
+      (part) => part < 0 || part > 255
+    )) {
       return false;
     }
 
@@ -88,7 +123,22 @@ function normalizeUrl(
 
     url.hash = "";
 
-    if (!isSafeUrl(url)) return null;
+    if (!isSafeUrl(url)) {
+      return null;
+    }
+
+    // Remove common tracking parameters.
+    [
+      "utm_source",
+      "utm_medium",
+      "utm_campaign",
+      "utm_term",
+      "utm_content",
+      "fbclid",
+      "gclid",
+    ].forEach((parameter) => {
+      url.searchParams.delete(parameter);
+    });
 
     return url.toString();
   } catch {
@@ -96,12 +146,40 @@ function normalizeUrl(
   }
 }
 
-function isRelevantPage(url: string): boolean {
-  const value = url.toLowerCase();
+function isRelevantPage(
+  url: string,
+  anchorText = ""
+): boolean {
+  const value = `${url} ${anchorText}`.toLowerCase();
 
   return PAGE_KEYWORDS.some((keyword) =>
     value.includes(keyword)
   );
+}
+
+function getLinkPriority(
+  url: string,
+  anchorText = ""
+): number {
+  const value = `${url} ${anchorText}`.toLowerCase();
+
+  let score = 0;
+
+  for (const keyword of PRIORITY_KEYWORDS) {
+    if (value.includes(keyword)) {
+      score += 10;
+    }
+  }
+
+  if (/contact|enquir|inquir/.test(value)) {
+    score += 30;
+  }
+
+  if (/about|team|staff|leadership/.test(value)) {
+    score += 15;
+  }
+
+  return score;
 }
 
 async function fetchPage(
@@ -119,29 +197,49 @@ async function fetchPage(
       let currentUrl = url;
       let response: Response | null = null;
 
-      for (let redirect = 0; redirect <= 3; redirect++) {
+      for (
+        let redirect = 0;
+        redirect <= MAX_REDIRECTS;
+        redirect++
+      ) {
         const parsedUrl = new URL(currentUrl);
 
-        if (!isSafeUrl(parsedUrl)) return null;
+        if (!isSafeUrl(parsedUrl)) {
+          return null;
+        }
 
         response = await fetch(currentUrl, {
           method: "GET",
           redirect: "manual",
           signal: controller.signal,
           headers: {
-            "User-Agent": "LeadForgeBot/1.0 (+business research)",
-            Accept: "text/html,application/xhtml+xml",
+            "User-Agent":
+              "LeadForgeBot/1.0 (+business research)",
+            Accept:
+              "text/html,application/xhtml+xml",
           },
         });
 
-        if ([301, 302, 303, 307, 308].includes(response.status)) {
-          const location = response.headers.get("location");
+        if (
+          [301, 302, 303, 307, 308].includes(
+            response.status
+          )
+        ) {
+          const location =
+            response.headers.get("location");
 
-          if (!location) return null;
+          if (!location || redirect === MAX_REDIRECTS) {
+            return null;
+          }
 
-          const nextUrl = normalizeUrl(location, currentUrl);
+          const nextUrl = normalizeUrl(
+            location,
+            currentUrl
+          );
 
-          if (!nextUrl) return null;
+          if (!nextUrl) {
+            return null;
+          }
 
           if (
             new URL(nextUrl).hostname !==
@@ -157,7 +255,9 @@ async function fetchPage(
         break;
       }
 
-      if (!response?.ok) return null;
+      if (!response?.ok) {
+        return null;
+      }
 
       const contentType =
         response.headers.get("content-type") ?? "";
@@ -179,7 +279,10 @@ async function fetchPage(
 
       const html = await response.text();
 
-      if (Buffer.byteLength(html, "utf8") > MAX_HTML_SIZE) {
+      if (
+        Buffer.byteLength(html, "utf8") >
+        MAX_HTML_SIZE
+      ) {
         return null;
       }
 
@@ -187,35 +290,68 @@ async function fetchPage(
 
       $("script, style, noscript, svg, iframe").remove();
 
-      const title = $("title").first().text().trim();
+      const title = $("title")
+        .first()
+        .text()
+        .trim();
 
       const text = $("body")
         .text()
         .replace(/\s+/g, " ")
         .trim();
 
-      const links: string[] = [];
+      const linkScores = new Map<string, number>();
 
       $("a[href]").each((_, element) => {
         const href = $(element).attr("href");
 
         if (!href) return;
 
-        const normalized = normalizeUrl(href, currentUrl);
+        const normalized = normalizeUrl(
+          href,
+          currentUrl
+        );
 
         if (!normalized) return;
 
         const base = new URL(url);
         const link = new URL(normalized);
 
-        if (link.hostname !== base.hostname) return;
-
-        if (!isRelevantPage(normalized)) return;
-
-        if (!links.includes(normalized)) {
-          links.push(normalized);
+        if (
+          link.hostname !== base.hostname ||
+          link.origin !== base.origin
+        ) {
+          return;
         }
+
+        const anchorText = [
+          $(element).text(),
+          $(element).attr("aria-label") ?? "",
+          $(element).attr("title") ?? "",
+        ].join(" ");
+
+        if (
+          !isRelevantPage(normalized, anchorText)
+        ) {
+          return;
+        }
+
+        const priority = getLinkPriority(
+          normalized,
+          anchorText
+        );
+
+        const previous = linkScores.get(normalized) ?? 0;
+
+        linkScores.set(
+          normalized,
+          Math.max(previous, priority)
+        );
       });
+
+      const links = Array.from(linkScores.entries())
+        .sort((a, b) => b[1] - a[1])
+        .map(([link]) => link);
 
       return {
         url: currentUrl,
@@ -238,38 +374,66 @@ export async function crawlBusinessWebsite(
   const homepage = normalizeUrl(website, website);
 
   if (!homepage) {
-    throw new Error("Invalid or unsafe business website URL.");
+    throw new Error(
+      "Invalid or unsafe business website URL."
+    );
   }
 
   const origin = new URL(homepage).origin;
 
   const visited = new Set<string>();
-  const pages: CrawledPage[] = [];
-  const queue = [homepage];
+  const queued = new Set<string>();
 
-  while (queue.length > 0 && pages.length < MAX_PAGES) {
+  const pages: CrawledPage[] = [];
+
+  const queue: string[] = [homepage];
+
+  queued.add(homepage);
+
+  while (
+    queue.length > 0 &&
+    pages.length < MAX_PAGES
+  ) {
     const currentUrl = queue.shift()!;
 
-    if (visited.has(currentUrl)) continue;
+    queued.delete(currentUrl);
+
+    if (visited.has(currentUrl)) {
+      continue;
+    }
 
     visited.add(currentUrl);
 
     const page = await fetchPage(currentUrl);
 
-    if (!page) continue;
+    if (!page) {
+      continue;
+    }
 
-    if (new URL(page.url).origin !== origin) continue;
+    if (new URL(page.url).origin !== origin) {
+      continue;
+    }
 
     pages.push(page);
 
-    for (const link of page.links) {
+    const prioritizedLinks = page.links
+      .map((link) => ({
+        link,
+        priority: getLinkPriority(link),
+      }))
+      .sort((a, b) => b.priority - a.priority);
+
+    for (const { link } of prioritizedLinks) {
       if (
-        !visited.has(link) &&
-        !queue.includes(link) &&
-        pages.length + queue.length < MAX_PAGES
+        visited.has(link) ||
+        queued.has(link) ||
+        pages.length + queue.length >= MAX_PAGES
       ) {
-        queue.push(link);
+        continue;
       }
+
+      queue.push(link);
+      queued.add(link);
     }
   }
 
