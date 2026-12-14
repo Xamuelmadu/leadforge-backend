@@ -21,7 +21,6 @@ const tavilyProvider = new TavilyProvider();
  *
  * Google Places is the primary provider.
  * OpenStreetMap is the fallback.
- *
  * Tavily is deliberately excluded from this pipeline.
  */
 const physicalDiscoveryProvider = {
@@ -486,3 +485,152 @@ export async function discoverBusinesses(
     throw error;
   }
 }
+
+/**
+ * RETRIEVE DISCOVERY JOB RESULTS
+ *
+ * Returns:
+ * - Discovery job information
+ * - Businesses associated with the job
+ * - Saved email addresses for each business
+ * - Enrichment task progress
+ */
+export async function getDiscoveryJobResults(jobId: string) {
+  const job = await prisma.scrapeJob.findUnique({
+    where: {
+      id: jobId,
+    },
+
+    include: {
+      sources: {
+        include: {
+          business: {
+            include: {
+              emails: {
+                orderBy: [
+                  { isPrimary: "desc" },
+                  { createdAt: "asc" },
+                ],
+              },
+            },
+          },
+        },
+      },
+
+      tasks: {
+        select: {
+          id: true,
+          businessId: true,
+          targetUrl: true,
+          status: true,
+          attempts: true,
+          emailsFound: true,
+          errorMessage: true,
+          processedAt: true,
+        },
+      },
+    },
+  });
+
+  if (!job) {
+    return null;
+  }
+
+  // Avoid returning duplicate businesses if a business
+  // has multiple source records in the same job.
+  const businessMap = new Map<
+    string,
+    (typeof job.sources)[number]["business"] & {
+      sources: Array<{
+        sourceType: string;
+        sourceName: string | null;
+        sourceUrl: string | null;
+        discoveredAt: Date;
+      }>;
+    }
+  >();
+
+  for (const source of job.sources) {
+    const business = source.business;
+
+    if (!businessMap.has(business.id)) {
+      businessMap.set(business.id, {
+        ...business,
+        sources: [],
+      });
+    }
+
+    businessMap.get(business.id)!.sources.push({
+      sourceType: source.sourceType,
+      sourceName: source.sourceName,
+      sourceUrl: source.sourceUrl,
+      discoveredAt: source.discoveredAt,
+    });
+  }
+
+  const businesses = Array.from(businessMap.values());
+
+  const taskCounts = {
+    total: job.tasks.length,
+    pending: 0,
+    processing: 0,
+    completed: 0,
+    failed: 0,
+  };
+
+  for (const task of job.tasks) {
+    const status = String(task.status).toUpperCase();
+
+    if (status === "PENDING") taskCounts.pending++;
+    if (status === "PROCESSING") taskCounts.processing++;
+    if (status === "COMPLETED") taskCounts.completed++;
+    if (status === "FAILED") taskCounts.failed++;
+  }
+
+  const totalEmails = businesses.reduce(
+    (total, business) => total + business.emails.length,
+    0
+  );
+
+  return {
+    success: true,
+
+    job: {
+      id: job.id,
+      name: job.name,
+      industry: job.industry,
+      discoveryType: job.discoveryType,
+      country: job.country,
+      state: job.state,
+      city: job.city,
+      targetLeads: job.targetLeads,
+      status: job.status,
+      totalDiscovered: job.totalDiscovered,
+      totalProcessed: job.totalProcessed,
+      totalEmailsFound: job.totalEmailsFound,
+      totalFailed: job.totalFailed,
+      startedAt: job.startedAt,
+      completedAt: job.completedAt,
+      createdAt: job.createdAt,
+    },
+
+    progress: {
+      ...taskCounts,
+      businessesWithoutWebsites: businesses.filter(
+        (business) => !business.website
+      ).length,
+    },
+
+    summary: {
+      businesses: businesses.length,
+      businessesWithEmails: businesses.filter(
+        (business) => business.emails.length > 0
+      ).length,
+      totalSavedEmails: totalEmails,
+    },
+
+    businesses,
+    tasks: job.tasks,
+  };
+}
+

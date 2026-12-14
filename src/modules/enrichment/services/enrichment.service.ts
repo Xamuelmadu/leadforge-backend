@@ -61,7 +61,9 @@ function calculateLeadScore(business: {
 
     if (
       emails.some((email) =>
-        ["DELIVERABLE", "MX_VALID"].includes(email.verification)
+        ["DELIVERABLE", "MX_VALID"].includes(
+          email.verification
+        )
       )
     ) {
       score += 10;
@@ -69,15 +71,16 @@ function calculateLeadScore(business: {
 
     if (
       emails.some((email) =>
-        ["SALES", "GENERAL", "INFO", "CONTACT"].includes(email.type)
+        ["SALES", "GENERAL", "INFO", "CONTACT"].includes(
+          email.type
+        )
       )
     ) {
       score += 5;
     }
   }
 
-  // Total possible score: 90 points.
-  // Scale to a 100-point score.
+  // Maximum possible score: 90 points.
   return Math.min(100, Math.round((score / 90) * 100));
 }
 
@@ -93,11 +96,15 @@ export async function enrichBusiness(
     throw new Error(`Business not found: ${businessId}`);
   }
 
+  // No website means this business cannot be crawled.
   if (!business.website) {
+    const leadScore = calculateLeadScore(business);
+
     await prisma.business.update({
       where: { id: businessId },
       data: {
         enrichmentStatus: "SKIPPED",
+        leadScore,
         lastEnrichedAt: new Date(),
       },
     });
@@ -110,39 +117,67 @@ export async function enrichBusiness(
       pagesCrawled: 0,
       emailsFound: 0,
       emailsSaved: 0,
-      leadScore: calculateLeadScore(business),
+      leadScore,
     };
   }
 
   await prisma.business.update({
     where: { id: businessId },
-    data: { enrichmentStatus: "PROCESSING" },
+    data: {
+      enrichmentStatus: "PROCESSING",
+    },
   });
 
-  try {
-    const pages = await crawlBusinessWebsite(business.website);
+  let pagesCrawled = 0;
+  let emailsFound = 0;
+  let emailsSaved = 0;
 
+  try {
+    // Crawl the business website.
+    const pages = await crawlBusinessWebsite(
+      business.website
+    );
+
+    pagesCrawled = pages.length;
+
+    // An empty crawl must not be reported as completed.
+    if (pages.length === 0) {
+      throw new Error(
+        "Website crawl returned no accessible HTML pages."
+      );
+    }
+
+    // Extract and save discovered email addresses.
     const emailResult = await saveBusinessEmails(
       businessId,
       pages
     );
 
-    const updatedBusiness = await prisma.business.findUniqueOrThrow({
-      where: { id: businessId },
-      include: { emails: true },
-    });
+    emailsFound = emailResult.emailsFound;
+    emailsSaved = emailResult.emailsSaved;
+
+    // Reload the business with all existing and newly saved emails.
+    const updatedBusiness =
+      await prisma.business.findUniqueOrThrow({
+        where: { id: businessId },
+        include: { emails: true },
+      });
 
     const leadScore = calculateLeadScore(updatedBusiness);
+
+    // Identify the most relevant contact page.
+    const contactPage = pages.find((page) =>
+      /contact|enquir|inquir|get-in-touch/i.test(page.url)
+    );
 
     await prisma.business.update({
       where: { id: businessId },
       data: {
         enrichmentStatus: "COMPLETED",
         leadScore,
-        contactPage:
-          pages.find((page) =>
-            /contact/i.test(page.url)
-          )?.url ?? undefined,
+        ...(contactPage
+          ? { contactPage: contactPage.url }
+          : {}),
         lastEnrichedAt: new Date(),
       },
     });
@@ -152,9 +187,9 @@ export async function enrichBusiness(
       businessId,
       businessName: business.name,
       status: "COMPLETED",
-      pagesCrawled: pages.length,
-      emailsFound: emailResult.emailsFound,
-      emailsSaved: emailResult.emailsSaved,
+      pagesCrawled,
+      emailsFound,
+      emailsSaved,
       leadScore,
     };
   } catch (error) {
@@ -163,10 +198,22 @@ export async function enrichBusiness(
         ? error.message
         : "Business enrichment failed.";
 
+    // Preserve existing emails and recalculate the score.
+    const latestBusiness =
+      await prisma.business.findUnique({
+        where: { id: businessId },
+        include: { emails: true },
+      });
+
+    const leadScore = latestBusiness
+      ? calculateLeadScore(latestBusiness)
+      : calculateLeadScore(business);
+
     await prisma.business.update({
       where: { id: businessId },
       data: {
         enrichmentStatus: "FAILED",
+        leadScore,
         lastEnrichedAt: new Date(),
       },
     });
@@ -176,10 +223,10 @@ export async function enrichBusiness(
       businessId,
       businessName: business.name,
       status: "FAILED",
-      pagesCrawled: 0,
-      emailsFound: 0,
-      emailsSaved: 0,
-      leadScore: calculateLeadScore(business),
+      pagesCrawled,
+      emailsFound,
+      emailsSaved,
+      leadScore,
       error: errorMessage,
     };
   }
