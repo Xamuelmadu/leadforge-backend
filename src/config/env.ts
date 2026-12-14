@@ -8,31 +8,21 @@ const envSchema = z.object({
     .enum(["development", "production", "test"])
     .default("development"),
 
-  PORT: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(5000),
+  PORT: z.coerce.number().int().positive().default(5000),
 
-  DATABASE_URL: z
-    .string()
-    .min(1, "DATABASE_URL is required"),
+  DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
 
-  DIRECT_URL: z
-    .string()
-    .optional(),
+  DIRECT_URL: z.string().optional(),
 
-  FRONTEND_URL: z
-    .string()
-    .default("http://localhost:3000"),
+  FRONTEND_URL: z.string().default("http://localhost:3000"),
 
-  GOOGLE_PLACES_API_KEY: z
-    .string()
-    .optional(),
+  GOOGLE_PLACES_API_KEY: z.string().optional(),
 
-  TAVILY_API_KEY: z
-  .string()
-  .optional(),
+  TAVILY_API_KEY: z.string().optional(),
+
+  OPENAI_API_KEY: z.string().min(1).optional(),
+
+  OPENAI_MODEL: z.string().default("gpt-4.1-mini"),
 
   OSM_USER_AGENT: z
     .string()
@@ -43,10 +33,7 @@ const envSchema = z.object({
     .url()
     .default("https://overpass-api.de/api/interpreter"),
 
-  REDIS_URL: z
-    .string()
-    .url()
-    .optional(),
+  REDIS_URL: z.string().url().optional(),
 });
 
 export const env = envSchema.parse(process.env);
