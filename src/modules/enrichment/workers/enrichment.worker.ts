@@ -3,7 +3,29 @@ import { Worker, type Job } from "bullmq";
 import { requireRedisConnection } from "../../../config/redis.js";
 import { prisma } from "../../../config/prisma.js";
 import { enrichBusiness } from "../services/enrichment.service.js";
+import { refreshCampaignEligibilityForBusiness } from "../../ai/ai.service.js";
 import type { EnrichmentJobData } from "../queue/enrichment.queue.js";
+
+async function finalizeJobIfFinished(jobId: string) {
+  const unfinishedTasks = await prisma.scrapeTask.count({
+    where: {
+      jobId,
+      status: {
+        in: ["PENDING", "PROCESSING"],
+      },
+    },
+  });
+
+  if (unfinishedTasks > 0) return;
+
+  await prisma.scrapeJob.update({
+    where: { id: jobId },
+    data: {
+      status: "COMPLETED",
+      completedAt: new Date(),
+    },
+  });
+}
 
 export function startEnrichmentWorker(): Worker<EnrichmentJobData> {
   const worker = new Worker<EnrichmentJobData>(
@@ -26,11 +48,15 @@ export function startEnrichmentWorker(): Worker<EnrichmentJobData> {
         throw new Error(result.error || "Business enrichment failed.");
       }
 
+      // Re-evaluate campaign eligibility using the original AI rules.
+      const campaignEligibility =
+        await refreshCampaignEligibilityForBusiness(businessId);
+
       await prisma.scrapeTask.update({
         where: { id: taskId },
         data: {
-          status: "COMPLETED",
-          emailsFound: result.emailsSaved,
+          status: result.status === "SKIPPED" ? "SKIPPED" : "COMPLETED",
+          emailsFound: result.emailsFound,
           processedAt: new Date(),
           errorMessage: null,
         },
@@ -44,7 +70,12 @@ export function startEnrichmentWorker(): Worker<EnrichmentJobData> {
         },
       });
 
-      return result;
+      await finalizeJobIfFinished(jobId);
+
+      return {
+        ...result,
+        campaignEligibility,
+      };
     },
     {
       connection: requireRedisConnection(),
@@ -86,6 +117,8 @@ export function startEnrichmentWorker(): Worker<EnrichmentJobData> {
             totalFailed: { increment: 1 },
           },
         });
+
+        await finalizeJobIfFinished(job.data.jobId);
       } catch (updateError) {
         console.error(
           "[Enrichment] Failed to update task status:",

@@ -210,32 +210,56 @@ model ScrapeActivity {
   @@index([jobId, createdAt])
 }
 
+
 model LeadAnalysis {
-  id              String            @id @default(uuid())
-  businessId      String            @unique
+  id                        String             @id @default(uuid())
+  businessId                String             @unique
 
-  category        String?
-  subcategory     String?
-  businessModel   String?
-  targetAudience  String?
+  // Business classification
+  category                  String?
+  subcategory               String?
+  businessModel             String?
+  targetAudience            String?
 
-  services        Json?
-  potentialNeeds  Json?
+  // Existing general intelligence
+  services                  Json?
+  potentialNeeds            Json?
+  confidence                Float?
+  reasoning                 String?
 
-  confidence      Float?
-  reasoning       String?
+  // Commercial intelligence
+  businessQualityScore      Int                @default(0)
+  commercialOpportunityScore Int               @default(0)
+  serviceFitScore           Int                @default(0)
+  commercialRelevanceScore  Int                @default(0)
 
-  status          LeadAnalysisStatus @default(PENDING)
-  errorMessage    String?
+  // Service recommendations
+  recommendedServices       Json?
+  audienceSegment           String?
+  qualificationReason       String?
+  outreachAngle             String?
 
-  model           String?
-  analyzedAt      DateTime?
+    // Individual service qualification
+  serviceFitBreakdown          Json?
+  serviceEvidence              Json?
 
-  business        Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  // Campaign qualification
+  campaignEligible             Boolean   @default(false)
+  campaignEligibilityReason    String?
 
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
+  // Processing
+  status                    LeadAnalysisStatus @default(PENDING)
+  errorMessage              String?
+  model                     String?
+  analyzedAt                DateTime?
+
+  business                  Business           @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt                 DateTime            @default(now())
+  updatedAt                 DateTime            @updatedAt
 
   @@index([status])
   @@index([category])
+  @@index([audienceSegment])
+  @@index([commercialRelevanceScore])
 }
