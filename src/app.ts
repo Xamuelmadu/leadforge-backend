@@ -9,6 +9,7 @@ import { prisma } from "./config/prisma.js";
 import discoveryRoutes from "./modules/discovery/discovery.routes.js";
 import aiRoutes from "./modules/ai/ai.routes.js";
 import enrichmentRoutes from "./modules/enrichment/enrichment.routes.js";
+import campaignRoutes from "./modules/campaigns/campaign.routes.js";
 
 const app = express();
 
@@ -26,6 +27,7 @@ app.use(express.json({ limit: "1mb" }));
 app.use("/api/discovery", discoveryRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/enrichment", enrichmentRoutes);
+app.use("/api/campaigns", campaignRoutes);
 
 app.get("/", (_req, res) => {
   res.json({

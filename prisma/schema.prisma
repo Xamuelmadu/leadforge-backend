@@ -68,6 +68,43 @@ enum LeadAnalysisStatus {
   FAILED
 }
 
+enum CampaignService {
+  BUSINESS_OS
+  AI_AUTOMATION
+  WEBSITE_DEVELOPMENT
+  DIGITAL_MARKETING
+}
+
+enum CampaignStatus {
+  DRAFT
+  READY
+  ACTIVE
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+enum CampaignRecipientStatus {
+  SELECTED
+  DRAFTED
+  APPROVED
+  SENDING
+  SENT
+  DELIVERED
+  BOUNCED
+  REPLIED
+  FAILED
+  UNSUBSCRIBED
+  SKIPPED
+}
+
+enum SuppressionReason {
+  UNSUBSCRIBED
+  BOUNCED
+  COMPLAINT
+  MANUAL
+}
+
 model ScrapeJob {
   id                String          @id @default(uuid())
   name              String?
@@ -112,6 +149,7 @@ model Business {
   city              String?
   address           String?
   postalCode        String?
+  
 
   enrichmentStatus EnrichmentStatus @default(PENDING)
   leadScore         Int              @default(0)
@@ -125,6 +163,7 @@ model Business {
   emails            BusinessEmail[]
   sources           LeadSource[]
   tasks             ScrapeTask[]
+  campaignRecipients CampaignRecipient[]
 
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
@@ -148,6 +187,7 @@ model BusinessEmail {
   lastVerifiedAt    DateTime?
 
   business          Business                @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  campaignRecipients CampaignRecipient[]
 
   createdAt         DateTime                @default(now())
   updatedAt         DateTime                @updatedAt
@@ -262,4 +302,97 @@ model LeadAnalysis {
   @@index([category])
   @@index([audienceSegment])
   @@index([commercialRelevanceScore])
+}
+
+model Campaign {
+  id          String          @id @default(uuid())
+  name        String
+  description String?
+  service     CampaignService
+  status      CampaignStatus  @default(DRAFT)
+
+  // Campaign configuration
+  targetSegment String?
+  minLeadScore  Int           @default(65)
+
+  // Campaign statistics
+  totalRecipients Int @default(0)
+  totalSent       Int @default(0)
+  totalDelivered  Int @default(0)
+  totalBounced    Int @default(0)
+  totalReplied    Int @default(0)
+
+  recipients CampaignRecipient[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([status])
+  @@index([service])
+  @@index([createdAt])
+}
+
+model CampaignRecipient {
+  id          String                  @id @default(uuid())
+  campaignId  String
+  businessId  String
+  emailId     String?
+
+  // Snapshot of recipient information
+  emailAddress String
+  businessName String
+  website      String?
+
+  status CampaignRecipientStatus @default(SELECTED)
+
+  // Personalized email content
+  subject  String?
+  bodyText String?
+  bodyHtml String?
+
+  // Approval information
+  approvedAt DateTime?
+  approvedBy String?
+
+  // Resend tracking
+  providerMessageId String? @unique
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  bouncedAt         DateTime?
+  repliedAt         DateTime?
+
+  errorMessage String?
+
+  // Additional campaign-specific intelligence
+  outreachAngle String?
+  metadata      Json?
+
+   campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  email BusinessEmail? @relation(fields: [emailId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([campaignId, emailAddress])
+  @@index([campaignId, status])
+  @@index([businessId])
+  @@index([emailAddress])
+  @@index([providerMessageId])
+}
+
+model EmailSuppression {
+  id        String           @id @default(uuid())
+  email     String           @unique
+  reason    SuppressionReason
+  source    String?
+  notes     String?
+
+  suppressedAt DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([reason])
 }
