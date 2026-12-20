@@ -500,7 +500,6 @@ export async function getDiscoveryJobResults(jobId: string) {
     where: {
       id: jobId,
     },
-
     include: {
       sources: {
         include: {
@@ -512,6 +511,7 @@ export async function getDiscoveryJobResults(jobId: string) {
                   { createdAt: "asc" },
                 ],
               },
+              leadAnalysis: true,
             },
           },
         },

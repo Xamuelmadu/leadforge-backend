@@ -706,3 +706,80 @@ export async function getBusinessAnalyses() {
     },
   });
 }
+
+export async function analyzeDiscoveryJob(
+  jobId: string,
+  limit = 10,
+  forceRefresh = false,
+  offset = 0
+) {
+  const job = await prisma.scrapeJob.findUnique({
+    where: { id: jobId },
+    select: {
+      id: true,
+    },
+  });
+
+  if (!job) {
+    throw new Error("Discovery job not found.");
+  }
+
+  const effectiveOffset = forceRefresh ? offset : 0;
+
+  const businesses = await prisma.business.findMany({
+    where: {
+      sources: {
+        some: {
+          jobId,
+        },
+      },
+      ...(forceRefresh
+        ? {}
+        : {
+            leadAnalysis: {
+              is: null,
+            },
+          }),
+    },
+    include: {
+      emails: {
+        where: {
+          isPublicContact: true,
+        },
+        select: {
+          email: true,
+          type: true,
+        },
+      },
+    },
+    orderBy: [
+      {
+        createdAt: "desc",
+      },
+      {
+        id: "asc",
+      },
+    ],
+    skip: effectiveOffset,
+    take: limit,
+  });
+
+  const results = [];
+
+  for (const business of businesses) {
+    const result = await analyzeSingleBusiness(business);
+    results.push(result);
+  }
+
+  return {
+    success: true,
+    jobId,
+    requested: limit,
+    offset: effectiveOffset,
+    forceRefresh,
+    processed: results.length,
+    successful: results.filter((item) => item.success).length,
+    failed: results.filter((item) => !item.success).length,
+    results,
+  };
+}

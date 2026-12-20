@@ -1,3 +1,4 @@
+
 import { Router } from "express";
 
 import {
@@ -5,19 +6,59 @@ import {
   listCampaignsController,
   getCampaignController,
   generateCampaignDraftsController,
+  unsubscribeCampaignRecipientController,
+  unsubscribeConfirmationController,
+  updateCampaignDraftController,
+  approveCampaignRecipientController,
+  sendCampaignRecipientController,
 } from "./campaign.controller.js";
 
 import {
-  updateCampaignDraftController,
-  approveCampaignRecipientController,
-} from "./campaign.controller.js";
+  listCampaignRepliesController,
+  getCampaignReplyController,
+  reclassifyCampaignReplyController,
+  manuallyClassifyCampaignReplyController,
+} from "./campaign.reply.controller.js";
 
 const router = Router();
 
+// Campaign management
 router.post("/", createCampaignController);
 router.get("/", listCampaignsController);
+
+// Reply management — register before /:id
+router.get("/replies", listCampaignRepliesController);
+router.get("/replies/:replyId", getCampaignReplyController);
+
+router.post(
+  "/replies/:replyId/reclassify",
+  reclassifyCampaignReplyController
+);
+
+router.patch(
+  "/replies/:replyId/classification",
+  manuallyClassifyCampaignReplyController
+);
+
+// Campaign unsubscribe
+router.post(
+  "/unsubscribe/:token",
+  unsubscribeCampaignRecipientController
+);
+
+router.get(
+  "/unsubscribe/:token",
+  unsubscribeConfirmationController
+);
+
+// Individual campaign management
 router.get("/:id", getCampaignController);
-router.post("/:id/generate-drafts", generateCampaignDraftsController);
+
+router.post(
+  "/:id/generate-drafts",
+  generateCampaignDraftsController
+);
+
 router.patch(
   "/:id/recipients/:recipientId/draft",
   updateCampaignDraftController
@@ -26,6 +67,11 @@ router.patch(
 router.post(
   "/:id/recipients/:recipientId/approve",
   approveCampaignRecipientController
+);
+
+router.post(
+  "/:id/recipients/:recipientId/send",
+  sendCampaignRecipientController
 );
 
 export default router;

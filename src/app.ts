@@ -10,6 +10,7 @@ import discoveryRoutes from "./modules/discovery/discovery.routes.js";
 import aiRoutes from "./modules/ai/ai.routes.js";
 import enrichmentRoutes from "./modules/enrichment/enrichment.routes.js";
 import campaignRoutes from "./modules/campaigns/campaign.routes.js";
+import { resendWebhookController } from "./modules/campaigns/campaign.webhook.controller.js";
 
 const app = express();
 
@@ -22,6 +23,14 @@ app.use(
   })
 );
 
+// Resend webhook must receive the original raw request body.
+app.post(
+  "/api/webhooks/resend",
+  express.raw({ type: "application/json", limit: "1mb" }),
+  resendWebhookController
+);
+
+// Parse JSON for all other API routes.
 app.use(express.json({ limit: "1mb" }));
 
 app.use("/api/discovery", discoveryRoutes);

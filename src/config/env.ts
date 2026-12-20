@@ -3,6 +3,11 @@ import "dotenv/config";
 import process from "node:process";
 import { z } from "zod";
 
+const optionalNonEmptyString = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z.string().min(1).optional(),
+);
+
 const envSchema = z.object({
   NODE_ENV: z
     .enum(["development", "production", "test"])
@@ -20,9 +25,19 @@ const envSchema = z.object({
 
   TAVILY_API_KEY: z.string().optional(),
 
+  RESEND_API_KEY: optionalNonEmptyString,
+
+  RESEND_FROM_EMAIL: optionalNonEmptyString,
+
+  RESEND_WEBHOOK_SECRET: optionalNonEmptyString,
+
+  RESEND_REPLY_DOMAIN: z.string().optional(),
+
   OPENAI_API_KEY: z.string().min(1).optional(),
 
   OPENAI_MODEL: z.string().default("gpt-4.1-mini"),
+
+  BACKEND_PUBLIC_URL: z.string().url().optional(),
 
   OSM_USER_AGENT: z
     .string()

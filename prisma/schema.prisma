@@ -105,6 +105,18 @@ enum SuppressionReason {
   MANUAL
 }
 
+enum ReplyClassification {
+  UNCLASSIFIED
+  INTERESTED
+  NOT_INTERESTED
+  REQUEST_INFORMATION
+  MEETING_REQUEST
+  REFERRAL
+  OUT_OF_OFFICE
+  UNSUBSCRIBE
+  OTHER
+}
+
 model ScrapeJob {
   id                String          @id @default(uuid())
   name              String?
@@ -360,6 +372,10 @@ model CampaignRecipient {
   deliveredAt       DateTime?
   bouncedAt         DateTime?
   repliedAt         DateTime?
+  unsubscribeTokenHash String?   @unique
+  unsubscribedAt       DateTime?
+  replyTokenHash String? @unique
+  replies CampaignReply[]
 
   errorMessage String?
 
@@ -395,4 +411,44 @@ model EmailSuppression {
   updatedAt    DateTime @updatedAt
 
   @@index([reason])
+}
+
+model ResendWebhookEvent {
+  id          String   @id @default(uuid())
+  eventId     String   @unique
+  eventType   String
+  processed   Boolean  @default(false)
+  processedAt DateTime?
+  createdAt   DateTime @default(now())
+
+  @@index([eventType])
+  @@index([processed])
+  @@index([createdAt])
+}
+
+model CampaignReply {
+  id                       String               @id @default(uuid())
+  resendEmailId            String               @unique
+  campaignRecipientId      String?
+  senderEmail              String
+  recipientEmail           String
+  subject                  String?
+  textBody                 String               @db.Text
+  messageId                String?
+  inReplyTo                String?
+  references               String?
+  classification           ReplyClassification  @default(UNCLASSIFIED)
+  classificationConfidence Float?
+  classificationReason     String?
+  aiSummary                String?
+  receivedAt               DateTime
+  createdAt                DateTime             @default(now())
+  updatedAt                DateTime             @updatedAt
+
+  campaignRecipient CampaignRecipient? @relation(fields: [campaignRecipientId], references: [id], onDelete: SetNull)
+
+  @@index([campaignRecipientId])
+  @@index([senderEmail])
+  @@index([classification])
+  @@index([receivedAt])
 }

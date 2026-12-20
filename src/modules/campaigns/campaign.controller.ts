@@ -7,6 +7,8 @@ import {
   getCampaignById,
 } from "./campaign.service.js";
 
+import { sendApprovedCampaignEmail } from "./campaign.email.service.js";
+
 import {
   updateCampaignDraftSchema,
 } from "./campaign.schemas.js";
@@ -17,6 +19,7 @@ import {
 } from "./campaign.service.js";
 
 import { generateCampaignDrafts } from "./campaign.ai.service.js";
+import { unsubscribeCampaignRecipient } from "./campaign.unsubscribe.service.js";
 
 export async function createCampaignController(
   req: Request,
@@ -187,4 +190,84 @@ export async function approveCampaignRecipientController(
           : "Unable to approve email.",
     });
   }
+}
+
+export async function sendCampaignRecipientController(
+  req: Request,
+  res: Response
+) {
+  try {
+    const result = await sendApprovedCampaignEmail(
+      req.params.id as string,
+      req.params.recipientId as string
+    );
+
+    return res.json({
+      success: true,
+      message: "Campaign email sent successfully.",
+      result,
+    });
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Unable to send campaign email.",
+    });
+  }
+}
+
+export async function unsubscribeCampaignRecipientController(
+  req: Request,
+  res: Response
+) {
+  try {
+    const result = await unsubscribeCampaignRecipient(
+      req.params.token as string
+    );
+
+    return res.status(200).json(result);
+  } catch (error) {
+    return res.status(400).json({
+      success: false,
+      message:
+        error instanceof Error
+          ? error.message
+          : "Unable to process unsubscribe request.",
+    });
+  }
+}
+
+export function unsubscribeConfirmationController(
+  req: Request,
+  res: Response
+) {
+  const token = req.params.token as string;
+
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return res.status(400).send("Invalid unsubscribe link.");
+  }
+
+  const action = `/api/campaigns/unsubscribe/${token}`;
+
+  return res.status(200).type("html").send(`
+    <!DOCTYPE html>
+    <html lang="en">
+      <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Unsubscribe</title>
+      </head>
+      <body style="font-family:Arial,sans-serif;max-width:520px;margin:80px auto;padding:20px;line-height:1.6">
+        <h2>Unsubscribe from emails</h2>
+        <p>Confirm that you no longer wish to receive campaign emails from us.</p>
+        <form method="POST" action="${action}">
+          <button type="submit" style="padding:12px 20px;cursor:pointer">
+            Confirm unsubscribe
+          </button>
+        </form>
+      </body>
+    </html>
+  `);
 }
