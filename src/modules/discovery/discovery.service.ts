@@ -616,6 +616,15 @@ export async function getDiscoveryJobResults(jobId: string) {
 
     progress: {
       ...taskCounts,
+
+      // Enrichment is finished when no tasks remain queued or running.
+      // COMPLETED and FAILED tasks are both terminal states.
+      // Businesses without websites do not create enrichment tasks and
+      // therefore must not prevent AI analysis from becoming available.
+      finished:
+        taskCounts.pending === 0 &&
+        taskCounts.processing === 0,
+
       businessesWithoutWebsites: businesses.filter(
         (business) => !business.website
       ).length,
