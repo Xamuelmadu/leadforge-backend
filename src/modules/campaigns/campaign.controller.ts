@@ -1,23 +1,22 @@
+
 import type { Request, Response } from "express";
 
-import { createCampaignSchema } from "./campaign.schemas.js";
 import {
-  createCampaign,
-  listCampaigns,
-  getCampaignById,
-} from "./campaign.service.js";
-
-import { sendApprovedCampaignEmail } from "./campaign.email.service.js";
-
-import {
+  createCampaignSchema,
+  addCampaignRecipientsSchema,
   updateCampaignDraftSchema,
 } from "./campaign.schemas.js";
 
 import {
+  createCampaign,
+  addSelectedCampaignRecipients,
+  listCampaigns,
+  getCampaignById,
   updateCampaignDraft,
   approveCampaignRecipient,
 } from "./campaign.service.js";
 
+import { sendApprovedCampaignEmail } from "./campaign.email.service.js";
 import { generateCampaignDrafts } from "./campaign.ai.service.js";
 import { unsubscribeCampaignRecipient } from "./campaign.unsubscribe.service.js";
 
@@ -48,6 +47,47 @@ export async function createCampaignController(
     return res.status(500).json({
       success: false,
       message: "Unable to create campaign.",
+    });
+  }
+}
+
+export async function addCampaignRecipientsController(
+  req: Request,
+  res: Response
+) {
+  const parsed = addCampaignRecipientsSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid selected businesses.",
+      errors: parsed.error.flatten(),
+    });
+  }
+
+  try {
+    const result = await addSelectedCampaignRecipients(
+      req.params.id as string,
+      parsed.data
+    );
+
+    return res.status(200).json({
+      success: true,
+      ...result,
+    });
+  } catch (error) {
+    console.error("Adding campaign recipients failed:", error);
+
+    const message =
+      error instanceof Error
+        ? error.message
+        : "Unable to add selected prospects to campaign.";
+
+    const status = message === "Campaign not found." ? 404 : 400;
+
+    return res.status(status).json({
+      success: false,
+      message,
     });
   }
 }

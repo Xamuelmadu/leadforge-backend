@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 
 export const createCampaignSchema = z.object({
@@ -15,6 +16,17 @@ export const createCampaignSchema = z.object({
 
 export type CreateCampaignInput = z.infer<
   typeof createCampaignSchema
+>;
+
+export const addCampaignRecipientsSchema = z.object({
+  businessIds: z
+    .array(z.string().uuid())
+    .min(1, "Select at least one business.")
+    .max(500, "You can add a maximum of 500 businesses at a time."),
+});
+
+export type AddCampaignRecipientsInput = z.infer<
+  typeof addCampaignRecipientsSchema
 >;
 
 export const updateCampaignDraftSchema = z.object({

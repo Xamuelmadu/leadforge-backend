@@ -3,6 +3,7 @@ import { Router } from "express";
 
 import {
   createCampaignController,
+  addCampaignRecipientsController,
   listCampaignsController,
   getCampaignController,
   generateCampaignDraftsController,
@@ -53,6 +54,12 @@ router.get(
 
 // Individual campaign management
 router.get("/:id", getCampaignController);
+
+// Add selected prospects to an existing campaign
+router.post(
+  "/:id/recipients",
+  addCampaignRecipientsController
+);
 
 router.post(
   "/:id/generate-drafts",

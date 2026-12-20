@@ -1,5 +1,9 @@
+
 import { prisma } from "../../config/prisma.js";
-import type { CreateCampaignInput } from "./campaign.schemas.js";
+import type {
+  AddCampaignRecipientsInput,
+  CreateCampaignInput,
+} from "./campaign.schemas.js";
 
 const SERVICE_FIT_KEYS = {
   BUSINESS_OS: "Business OS",
@@ -68,7 +72,6 @@ export async function createCampaign(
 
       const business = analysis.business;
 
-      // One contact per business per campaign.
       const email = business.emails.find(
         (item) =>
           !suppressedSet.has(item.email.toLowerCase())
@@ -125,6 +128,252 @@ export async function createCampaign(
         recipients.length > 0
           ? "Campaign created and qualified prospects selected."
           : "Campaign created, but no matching prospects were found.",
+    };
+  });
+}
+
+/**
+ * Adds explicitly selected, AI-qualified businesses
+ * to an existing campaign.
+ *
+ * Adding recipients does not generate drafts or send emails.
+ */
+export async function addSelectedCampaignRecipients(
+  campaignId: string,
+  input: AddCampaignRecipientsInput
+) {
+  return prisma.$transaction(async (tx) => {
+    const campaign = await tx.campaign.findUnique({
+      where: {
+        id: campaignId,
+      },
+    });
+
+    if (!campaign) {
+      throw new Error("Campaign not found.");
+    }
+
+    if (
+      campaign.status === "COMPLETED" ||
+      campaign.status === "CANCELLED"
+    ) {
+      throw new Error(
+        "Recipients cannot be added to a completed or cancelled campaign."
+      );
+    }
+
+    const businessIds = [...new Set(input.businessIds)];
+
+    const skipped = {
+      notEligible: 0,
+      serviceFitTooLow: 0,
+      missingPublicEmail: 0,
+      suppressedEmail: 0,
+      alreadyAdded: 0,
+    };
+
+    const analyses = await tx.leadAnalysis.findMany({
+      where: {
+        businessId: {
+          in: businessIds,
+        },
+      },
+      include: {
+        business: {
+          include: {
+            emails: {
+              where: {
+                isPublicContact: true,
+              },
+              orderBy: [
+                { isPrimary: "desc" },
+                { createdAt: "asc" },
+              ],
+            },
+          },
+        },
+      },
+    });
+
+    const analysisByBusinessId = new Map(
+      analyses.map((analysis) => [
+        analysis.businessId,
+        analysis,
+      ])
+    );
+
+    const existingRecipients =
+      await tx.campaignRecipient.findMany({
+        where: {
+          campaignId,
+        },
+        select: {
+          businessId: true,
+          emailAddress: true,
+        },
+      });
+
+    const existingBusinessIds = new Set(
+      existingRecipients.map((recipient) => recipient.businessId)
+    );
+
+    const existingEmails = new Set(
+      existingRecipients.map((recipient) =>
+        recipient.emailAddress.toLowerCase()
+      )
+    );
+
+    const suppressedEmails = await tx.emailSuppression.findMany({
+      select: {
+        email: true,
+      },
+    });
+
+    const suppressedSet = new Set(
+      suppressedEmails.map((item) => item.email.toLowerCase())
+    );
+
+    const fitKey = SERVICE_FIT_KEYS[campaign.service];
+
+    const recipients: Array<{
+      campaignId: string;
+      businessId: string;
+      emailId: string;
+      emailAddress: string;
+      businessName: string;
+      website: string | null;
+      outreachAngle: string | null;
+     metadata: {
+  commercialRelevanceScore: number;
+  serviceFitScore: number;
+  audienceSegment: string | null;
+  confidence: number | null;
+};
+    }> = [];
+
+    for (const businessId of businessIds) {
+      const analysis = analysisByBusinessId.get(businessId);
+
+      if (
+        !analysis ||
+        !analysis.campaignEligible ||
+        analysis.status !== "COMPLETED" ||
+        analysis.commercialRelevanceScore < campaign.minLeadScore ||
+        (campaign.targetSegment &&
+          analysis.audienceSegment !== campaign.targetSegment)
+      ) {
+        skipped.notEligible++;
+        continue;
+      }
+
+      if (existingBusinessIds.has(businessId)) {
+        skipped.alreadyAdded++;
+        continue;
+      }
+
+      const breakdown = analysis.serviceFitBreakdown as
+        | Record<string, unknown>
+        | null;
+
+      const serviceFit = Number(breakdown?.[fitKey] ?? 0);
+
+      if (!Number.isFinite(serviceFit) || serviceFit < 65) {
+        skipped.serviceFitTooLow++;
+        continue;
+      }
+
+      const publicEmails = analysis.business.emails;
+
+      if (publicEmails.length === 0) {
+        skipped.missingPublicEmail++;
+        continue;
+      }
+
+      const email = publicEmails.find((item) => {
+        const normalizedEmail = item.email.toLowerCase();
+
+        return (
+          !suppressedSet.has(normalizedEmail) &&
+          !existingEmails.has(normalizedEmail)
+        );
+      });
+
+      if (!email) {
+        const hasUnsuppressedEmail = publicEmails.some(
+          (item) =>
+            !suppressedSet.has(item.email.toLowerCase())
+        );
+
+        if (!hasUnsuppressedEmail) {
+          skipped.suppressedEmail++;
+        } else {
+          skipped.alreadyAdded++;
+        }
+
+        continue;
+      }
+
+      recipients.push({
+        campaignId,
+        businessId: analysis.business.id,
+        emailId: email.id,
+        emailAddress: email.email,
+        businessName: analysis.business.name,
+        website: analysis.business.website,
+        outreachAngle: analysis.outreachAngle,
+        metadata: {
+          commercialRelevanceScore:
+            analysis.commercialRelevanceScore,
+          serviceFitScore: serviceFit,
+          audienceSegment: analysis.audienceSegment,
+          confidence: analysis.confidence,
+        },
+      });
+
+      // Prevent duplicate selection within this same request.
+      existingBusinessIds.add(businessId);
+      existingEmails.add(email.email.toLowerCase());
+    }
+
+    const result =
+      recipients.length > 0
+        ? await tx.campaignRecipient.createMany({
+            data: recipients,
+            skipDuplicates: true,
+          })
+        : { count: 0 };
+
+    if (result.count > 0) {
+      await tx.campaign.update({
+        where: {
+          id: campaignId,
+        },
+        data: {
+          totalRecipients: {
+            increment: result.count,
+          },
+          ...(campaign.status === "DRAFT"
+            ? { status: "READY" }
+            : {}),
+        },
+      });
+    }
+
+    const totalSkipped = Object.values(skipped).reduce(
+      (total, count) => total + count,
+      0
+    );
+
+    return {
+      campaignId,
+      requestedBusinesses: businessIds.length,
+      addedRecipients: result.count,
+      skippedRecipients: totalSkipped,
+      skipped,
+      message:
+        result.count > 0
+          ? `${result.count} prospect(s) added to the campaign. No emails were sent.`
+          : "No new prospects were added. Check the skipped counts for details.",
     };
   });
 }
@@ -218,7 +467,9 @@ export async function approveCampaignRecipient(
     }
 
     if (!recipient.email || !recipient.email.isPublicContact) {
-      throw new Error("Recipient does not have a valid public contact record.");
+      throw new Error(
+        "Recipient does not have a valid public contact record."
+      );
     }
 
     const suppressed = await tx.emailSuppression.findUnique({
