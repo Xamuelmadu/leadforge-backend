@@ -37,3 +37,7 @@ export const updateCampaignDraftSchema = z.object({
 export type UpdateCampaignDraftInput = z.infer<
   typeof updateCampaignDraftSchema
 >;
+
+export const addManualCampaignEmailsSchema = z.object({
+  emailIds: z.array(z.string().uuid()).min(1).max(500),
+});

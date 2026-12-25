@@ -12,6 +12,7 @@ import {
   updateCampaignDraftController,
   approveCampaignRecipientController,
   sendCampaignRecipientController,
+  addManualCampaignEmailsController,
 } from "./campaign.controller.js";
 
 import {
@@ -79,6 +80,11 @@ router.post(
 router.post(
   "/:id/recipients/:recipientId/send",
   sendCampaignRecipientController
+);
+
+router.post(
+  "/:id/manual-emails",
+  addManualCampaignEmailsController
 );
 
 export default router;

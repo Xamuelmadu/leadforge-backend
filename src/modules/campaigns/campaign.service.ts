@@ -492,3 +492,132 @@ export async function approveCampaignRecipient(
     });
   });
 }
+
+export async function addManualCampaignEmails(
+  campaignId: string,
+  emailIds: string[]
+) {
+  return prisma.$transaction(async (tx) => {
+    const campaign = await tx.campaign.findUnique({
+      where: { id: campaignId },
+    });
+
+    if (!campaign) {
+      throw new Error("Campaign not found.");
+    }
+
+    if (campaign.tier !== "LOW") {
+      throw new Error("Manual email assignment is only allowed for LOW-tier campaigns.");
+    }
+
+    if (
+      campaign.status === "COMPLETED" ||
+      campaign.status === "CANCELLED"
+    ) {
+      throw new Error("Cannot add recipients to a completed or cancelled campaign.");
+    }
+
+    const uniqueIds = [...new Set(emailIds)];
+
+    const emails = await tx.businessEmail.findMany({
+      where: {
+        id: { in: uniqueIds },
+        isPublicContact: true,
+      },
+      include: {
+        business: true,
+      },
+    });
+
+    const suppressed = await tx.emailSuppression.findMany({
+      select: { email: true },
+    });
+
+    const suppressedSet = new Set(
+      suppressed.map((item) => item.email.trim().toLowerCase())
+    );
+
+    const existing = await tx.campaignRecipient.findMany({
+      where: { campaignId },
+      select: { emailAddress: true },
+    });
+
+    const existingSet = new Set(
+      existing.map((item) => item.emailAddress.trim().toLowerCase())
+    );
+
+    const skipped = {
+      notFoundOrNotPublic: 0,
+      invalidEmail: 0,
+      suppressed: 0,
+      alreadyAdded: 0,
+    };
+
+    const recipients = [];
+
+    for (const email of emails) {
+      const normalizedEmail = email.email.trim().toLowerCase();
+
+      if (
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)
+      ) {
+        skipped.invalidEmail++;
+        continue;
+      }
+
+      if (suppressedSet.has(normalizedEmail)) {
+        skipped.suppressed++;
+        continue;
+      }
+
+      if (existingSet.has(normalizedEmail)) {
+        skipped.alreadyAdded++;
+        continue;
+      }
+
+      recipients.push({
+        campaignId,
+        businessId: email.businessId,
+        emailId: email.id,
+        emailAddress: normalizedEmail,
+        businessName: email.business.name,
+        website: email.business.website,
+        assignmentSource: "MANUAL" as const,
+        metadata: {
+          assignmentMethod: "MANUAL",
+          tier: "LOW",
+        },
+      });
+
+      existingSet.add(normalizedEmail);
+    }
+
+    const result = recipients.length
+      ? await tx.campaignRecipient.createMany({
+          data: recipients,
+          skipDuplicates: true,
+        })
+      : { count: 0 };
+
+    if (result.count > 0) {
+      await tx.campaign.update({
+        where: { id: campaignId },
+        data: {
+          totalRecipients: { increment: result.count },
+          ...(campaign.status === "DRAFT" ? { status: "READY" } : {}),
+        },
+      });
+    }
+
+    skipped.notFoundOrNotPublic =
+      uniqueIds.length - emails.length;
+
+    return {
+      campaignId,
+      requestedEmails: uniqueIds.length,
+      addedRecipients: result.count,
+      skipped,
+      message: `${result.count} existing public business email(s) added. No emails were sent.`,
+    };
+  });
+}

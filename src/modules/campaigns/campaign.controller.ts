@@ -5,6 +5,7 @@ import {
   createCampaignSchema,
   addCampaignRecipientsSchema,
   updateCampaignDraftSchema,
+  addManualCampaignEmailsSchema,
 } from "./campaign.schemas.js";
 
 import {
@@ -14,6 +15,7 @@ import {
   getCampaignById,
   updateCampaignDraft,
   approveCampaignRecipient,
+  addManualCampaignEmails,
 } from "./campaign.service.js";
 
 import { sendApprovedCampaignEmail } from "./campaign.email.service.js";
@@ -310,4 +312,39 @@ export function unsubscribeConfirmationController(
       </body>
     </html>
   `);
+}
+
+export async function addManualCampaignEmailsController(
+  req: Request,
+  res: Response
+) {
+  const parsed = addManualCampaignEmailsSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid email selection.",
+      errors: parsed.error.flatten(),
+    });
+  }
+
+  try {
+    const result = await addManualCampaignEmails(
+      req.params.id as string,
+      parsed.data.emailIds
+    );
+
+    return res.status(200).json({
+      success: true,
+      ...result,
+    });
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Unable to add manual emails.";
+
+    return res.status(message === "Campaign not found." ? 404 : 400).json({
+      success: false,
+      message,
+    });
+  }
 }

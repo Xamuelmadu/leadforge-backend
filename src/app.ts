@@ -11,6 +11,7 @@ import aiRoutes from "./modules/ai/ai.routes.js";
 import enrichmentRoutes from "./modules/enrichment/enrichment.routes.js";
 import campaignRoutes from "./modules/campaigns/campaign.routes.js";
 import { resendWebhookController } from "./modules/campaigns/campaign.webhook.controller.js";
+import callingRoutes from "./modules/calling/calling.routes.js";
 
 const app = express();
 
@@ -37,6 +38,7 @@ app.use("/api/discovery", discoveryRoutes);
 app.use("/api/ai", aiRoutes);
 app.use("/api/enrichment", enrichmentRoutes);
 app.use("/api/campaigns", campaignRoutes);
+app.use("/api/calling", callingRoutes);
 
 app.get("/", (_req, res) => {
   res.json({

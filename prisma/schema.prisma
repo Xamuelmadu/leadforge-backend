@@ -117,6 +117,24 @@ enum ReplyClassification {
   OTHER
 }
 
+enum CampaignTier {
+  STANDARD
+  LOW
+}
+
+enum CampaignAssignmentSource {
+  AI_QUALIFIED
+  MANUAL
+}
+
+enum CallingStatus {
+  UNCALLED
+  CALLED
+  FOLLOW_UP
+  SIGNED
+  APPROVED
+}
+
 model ScrapeJob {
   id                String          @id @default(uuid())
   name              String?
@@ -171,6 +189,7 @@ model Business {
   instagramUrl      String?
   lastEnrichedAt    DateTime?
   leadAnalysis      LeadAnalysis?
+  callingLeads      CallingLead[]
 
   emails            BusinessEmail[]
   sources           LeadSource[]
@@ -333,6 +352,7 @@ model Campaign {
   totalDelivered  Int @default(0)
   totalBounced    Int @default(0)
   totalReplied    Int @default(0)
+  tier CampaignTier @default(STANDARD)
 
   recipients CampaignRecipient[]
 
@@ -376,6 +396,7 @@ model CampaignRecipient {
   unsubscribedAt       DateTime?
   replyTokenHash String? @unique
   replies CampaignReply[]
+  assignmentSource CampaignAssignmentSource @default(AI_QUALIFIED)
 
   errorMessage String?
 
@@ -451,4 +472,24 @@ model CampaignReply {
   @@index([senderEmail])
   @@index([classification])
   @@index([receivedAt])
+}
+
+model CallingLead {
+  id           String        @id @default(uuid())
+  businessId   String
+  phone        String
+  status       CallingStatus @default(UNCALLED)
+  notes        String?
+  lastCalledAt DateTime?
+  followUpAt   DateTime?
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([businessId, phone])
+  @@index([status])
+  @@index([followUpAt])
+  @@index([businessId])
 }
